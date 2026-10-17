@@ -10,5 +10,6 @@
     <string name="audio_api_label">输出 API：</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
-    <string name="audio_api_aaudio">AAudio（低延迟测试）</string>
+    <string name="audio_api_aaudio">AudioTrack（低延迟）</string>
+    <string name="audio_api_reconnect">输出 API 将在重新连接后生效。</string>
 </resources>

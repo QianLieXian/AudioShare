@@ -12,6 +12,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using NamePair = System.Collections.Generic.KeyValuePair<AudioShare.AudioChannel, string>;
@@ -203,7 +204,7 @@ namespace AudioShare
                         string ip = groupIP.Value;
                         if (!int.TryParse(groupPort?.Value ?? string.Empty, out int port))
                         {
-                            port = 80;
+                            port = 8088;
                         }
                         if (!await EnsureDevice(ip, port))
                         {
@@ -231,14 +232,23 @@ namespace AudioShare
                     await WriteTcp(sampleRateBytes);
                     var channelBytes = BitConverter.GetBytes(preset?.AndroidChannelMask ?? AndroidChannelMask.FrontLeft);
                     await WriteTcp(channelBytes);
-                    await tcpClient.GetStream().ReadAsync(new byte[1], 0, 1);
+                    var ready = new byte[1];
+                    var readyTask = tcpClient.GetStream().ReadAsync(ready, 0, 1);
+                    if (await Task.WhenAny(readyTask, Task.Delay(10000)) != readyTask)
+                    {
+                        throw new TimeoutException("Audio receiver readiness timed out");
+                    }
+                    if (await readyTask != 1)
+                    {
+                        throw new IOException("Audio receiver closed before playback was ready");
+                    }
                     _ = _dispatcher.InvokeAsync(() =>
                     {
                         AudioManager.StartCapture();
                         AudioManager.AudioAvailable += OnAudioAvailable;
                         AudioManager.Stoped += OnAudioStoped;
                     });
-                    ReadAsync(tcpClient.GetStream());
+                    ReadAsync(tcpClient);
                 }
                 SetConnectStatus(ConnectStatus.Connected);
                 _retried = false;
@@ -251,18 +261,24 @@ namespace AudioShare
             Logger.Info("connect end");
         }
         private readonly byte[] _receiveBuffer = new byte[512];
-        private async void ReadAsync(NetworkStream stream)
+        private async void ReadAsync(TcpClient client)
         {
             try
             {
+                var stream = client.GetStream();
                 while (stream.CanRead)
                 {
-                    await stream.ReadAsync(_receiveBuffer, 0, _receiveBuffer.Length);
+                    if (await stream.ReadAsync(_receiveBuffer, 0, _receiveBuffer.Length) == 0) break;
                 }
             }
             catch (Exception)
             {
                 // Connection closed or read error
+            }
+            // An older connection must not disconnect a newly reconnected client.
+            if (ReferenceEquals(tcpClient, client))
+            {
+                await DisConnect(true);
             }
         }
 
@@ -376,11 +392,15 @@ namespace AudioShare
             }
 
             await adbClient.PushAsync(device, apkPath, "/data/local/tmp/audioshare.apk");
-            await Utils.RunAdbShellCommandAsync(adbClient,
-                "/system/bin/pm uninstall com.picapico.audioshare;" +
+            string installResult = await Utils.RunAdbShellCommandAsync(adbClient,
                 "/system/bin/pm install -r /data/local/tmp/audioshare.apk;" +
                 "rm -f /data/local/tmp/audioshare.apk;" +
                 "dumpsys deviceidle whitelist +com.picapico.audioshare;", device);
+            if (!installResult.Contains("Success"))
+            {
+                Logger.Error("install apk failed: " + installResult);
+                return false;
+            }
             Logger.Info("install apk success");
 
             result = await Utils.RunAdbShellCommandAsync(adbClient, "dumpsys package com.picapico.audioshare|grep versionName", device);
@@ -471,25 +491,29 @@ namespace AudioShare
                 }
             });
         }
+        private readonly SemaphoreSlim sendLock = new SemaphoreSlim(1, 1);
         private async Task<bool> WriteTcp(byte[] buffer, int length = 0, bool sendLength = false)
         {
             if (length == 0) length = buffer.Length;
             if (length == 0) return true;
             _lastSendTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var client = tcpClient;
+            await sendLock.WaitAsync();
             try
             {
-                if (tcpClient != null)
+                if (client != null && ReferenceEquals(tcpClient, client))
                 {
+                    var stream = client.GetStream();
                     if (sendLength)
                     {
                         var dataLength = BitConverter.GetBytes(length);
-                        await tcpClient.GetStream().WriteAsync(dataLength, 0, dataLength.Length);
+                        await stream.WriteAsync(dataLength, 0, dataLength.Length);
                     }
-                    await tcpClient.GetStream().WriteAsync(buffer, 0, length);
-                    await tcpClient.GetStream().FlushAsync();
-                    if (length > tcpClient.SendBufferSize)
+                    await stream.WriteAsync(buffer, 0, length);
+                    await stream.FlushAsync();
+                    if (length > client.SendBufferSize)
                     {
-                        tcpClient.SendBufferSize = length;
+                        client.SendBufferSize = length;
                     }
                     return true;
                 }
@@ -497,6 +521,10 @@ namespace AudioShare
             catch (Exception ex)
             {
                 Logger.Error("write tcp error: " + ex.Message);
+            }
+            finally
+            {
+                sendLock.Release();
             }
             return false;
         }

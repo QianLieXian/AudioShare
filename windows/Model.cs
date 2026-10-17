@@ -514,6 +514,10 @@ namespace AudioShare
         private async void OnConnectStatusChanged(object sender, ConnectStatus status)
         {
             if (status == ConnectStatus.Connecting) return;
+            if (status == ConnectStatus.Connected && sender is Speaker connectedSpeaker)
+            {
+                connectedSpeaker.SetVolume(Volume);
+            }
             SetConnectStatusCancel?.Cancel();
             SetConnectStatusCancel = new CancellationTokenSource();
             CancellationToken token = SetConnectStatusCancel.Token;
@@ -522,10 +526,6 @@ namespace AudioShare
             Logger.Info("connect status changed start");
             if (status == ConnectStatus.Connected)
             {
-                if (sender != null && sender is Speaker)
-                {
-                    ((Speaker)sender)?.SetVolume(Volume);
-                }
                 List<Speaker> allConnected = Speakers.Where(speaker => speaker.Connected).ToList();
                 foreach (var speaker in allConnected)
                 {

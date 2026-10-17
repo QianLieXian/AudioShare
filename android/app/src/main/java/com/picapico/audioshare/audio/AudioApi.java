@@ -5,7 +5,7 @@ import androidx.annotation.NonNull;
 public enum AudioApi {
     AUDIO_TRACK("AudioTrack"),
     OPENSL("OpenSL ES"),
-    AAUDIO("AAudio (Low Latency)");
+    AAUDIO("AudioTrack (Low Latency)");
 
     private final String displayName;
 

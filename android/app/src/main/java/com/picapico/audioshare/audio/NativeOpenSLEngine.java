@@ -19,7 +19,9 @@ public class NativeOpenSLEngine implements AudioOutputEngine {
     @Override
     public void start() {
         if (nativeHandle != 0L) {
-            nativeStart(nativeHandle);
+            if (!nativeStart(nativeHandle)) {
+                throw new IllegalStateException("OpenSL ES could not start playback");
+            }
         }
     }
 
@@ -53,7 +55,7 @@ public class NativeOpenSLEngine implements AudioOutputEngine {
 
     private static native boolean nativeInit(long handle, int sampleRate, int channelCount, int channelMask);
 
-    private static native void nativeStart(long handle);
+    private static native boolean nativeStart(long handle);
 
     private static native int nativeWrite(long handle, byte[] buffer, int offset, int size);
 

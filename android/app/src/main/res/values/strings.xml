@@ -9,5 +9,6 @@
     <string name="audio_api_label">Output API:</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
-    <string name="audio_api_aaudio">AAudio (beta)</string>
+    <string name="audio_api_aaudio">AudioTrack (low latency)</string>
+    <string name="audio_api_reconnect">Output API changes take effect after reconnecting.</string>
 </resources>

@@ -50,9 +50,16 @@ public class AudioTrackEngine implements AudioOutputEngine {
                         bufferSize,
                         AudioTrack.MODE_STREAM);
             }
-        } catch (IllegalArgumentException exception) {
+            if (audioTrack.getState() != AudioTrack.STATE_INITIALIZED) {
+                Log.e(TAG, "AudioTrack is not initialized");
+                release();
+                return false;
+            }
+            Log.i(TAG, "prepared: rate=" + sampleRate + " channels=" + channelCount
+                    + " mask=" + channelMask + " buffer=" + bufferSize);
+        } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException exception) {
             Log.e(TAG, "prepare audio track error", exception);
-            audioTrack = null;
+            release();
         }
         return audioTrack != null;
     }

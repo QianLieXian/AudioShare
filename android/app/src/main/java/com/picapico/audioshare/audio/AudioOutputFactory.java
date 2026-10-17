@@ -1,7 +1,5 @@
 package com.picapico.audioshare.audio;
 
-import android.os.Build;
-
 public final class AudioOutputFactory {
     private AudioOutputFactory() {
     }

@@ -7,6 +7,7 @@
 #include <deque>
 #include <mutex>
 #include <condition_variable>
+#include <chrono>
 
 #define LOG_TAG "AudioShareOpenSL"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -14,6 +15,7 @@
 
 namespace {
 SLuint32 ConvertChannelMask(int androidMask, int channelCount) {
+    if (channelCount == 1) return SL_SPEAKER_FRONT_CENTER;
     SLuint32 mask = 0;
     if (androidMask & 0x4) mask |= SL_SPEAKER_FRONT_LEFT;
     if (androidMask & 0x8) mask |= SL_SPEAKER_FRONT_RIGHT;
@@ -122,14 +124,22 @@ public:
             release();
             return false;
         }
-        (*bufferQueueInterface)->RegisterCallback(bufferQueueInterface, BufferCallback, this);
+        result = (*bufferQueueInterface)->RegisterCallback(bufferQueueInterface, BufferCallback, this);
+        if (result != SL_RESULT_SUCCESS) {
+            LOGE("Register callback failed: %d", result);
+            release();
+            return false;
+        }
         initialized = true;
+        LOGI("Prepared PCM: rate=%d channels=%d mask=%u", sampleRate, channelCount, slChannelMask);
         return true;
     }
 
-    void start() {
-        if (!initialized) return;
-        (*playInterface)->SetPlayState(playInterface, SL_PLAYSTATE_PLAYING);
+    bool start() {
+        if (!initialized) return false;
+        SLresult result = (*playInterface)->SetPlayState(playInterface, SL_PLAYSTATE_PLAYING);
+        if (result != SL_RESULT_SUCCESS) LOGE("Start player failed: %d", result);
+        return result == SL_RESULT_SUCCESS;
     }
 
     void stop() {
@@ -147,8 +157,12 @@ public:
         if (!initialized || bufferQueueInterface == nullptr || length == 0) return -1;
         std::vector<uint8_t> buffer(data, data + length);
         std::unique_lock<std::mutex> lock(mutex);
-        while (pendingBuffers.size() >= 8) {
-            condition.wait(lock);
+        // Match the four hardware slots and detect stalled vendor callbacks.
+        if (!condition.wait_for(lock, std::chrono::seconds(2), [this] {
+                return pendingBuffers.size() < 4;
+            })) {
+            LOGE("Buffer queue stalled");
+            return -1;
         }
         pendingBuffers.push_back(std::move(buffer));
         std::vector<uint8_t> &current = pendingBuffers.back();
@@ -228,12 +242,12 @@ Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeInit(JNIEnv *env, jc
 }
 
 extern "C"
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeStart(JNIEnv *env, jclass clazz,
                                                                   jlong handle) {
     auto *player = reinterpret_cast<OpenSLPlayer *>(handle);
-    if (player == nullptr) return;
-    player->start();
+    if (player == nullptr) return JNI_FALSE;
+    return player->start() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"
@@ -243,6 +257,8 @@ Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeWrite(JNIEnv *env, j
                                                                   jint offset, jint length) {
     auto *player = reinterpret_cast<OpenSLPlayer *>(handle);
     if (player == nullptr || array == nullptr) return -1;
+    jsize arrayLength = env->GetArrayLength(array);
+    if (offset < 0 || length <= 0 || offset > arrayLength || length > arrayLength - offset) return -1;
     jbyte *data = env->GetByteArrayElements(array, nullptr);
     if (data == nullptr) return -1;
     int written = player->write(reinterpret_cast<uint8_t *>(data + offset), static_cast<size_t>(length));
