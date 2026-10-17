@@ -1,4 +1,4 @@
-﻿using Microsoft.VisualBasic;
+using Microsoft.VisualBasic;
 using SharpAdbClient;
 using System;
 using System.Collections.Generic;
@@ -20,6 +20,9 @@ namespace AudioShare
 {
     public static class Utils
     {
+        // Keep CLI commands and protocol clients on a separate local ADB server.
+        public const int AdbServerPort = 15037;
+        public static AdbClient CreateAdbClient() => new AdbClient(new IPEndPoint(IPAddress.Loopback, AdbServerPort), Factories.AdbSocketFactory);
         private static readonly string _versionName = string.Empty;
         public static string VersionName => _versionName;
 
@@ -82,33 +85,49 @@ namespace AudioShare
             var processInfo = new ProcessStartInfo
             {
                 FileName = fileName,
-                Arguments = arguments,
+                Arguments = Path.GetFileName(fileName).Equals("adb.exe", StringComparison.OrdinalIgnoreCase)
+                    ? $"-P {AdbServerPort} {arguments}" : arguments,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 CreateNoWindow = true
             };
-            Process process = new Process
+            using (Process process = new Process
             {
                 StartInfo = processInfo,
                 EnableRaisingEvents = true
-            };
-            var completionSource = new TaskCompletionSource<int>();
-            process.Exited += (sender, args) =>
+            })
             {
-                completionSource.SetResult(process.ExitCode);
-                process.Dispose();
-            };
-            if (process.Start())
-            {
-                return await completionSource.Task;
+                var completionSource = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                process.Exited += (sender, args) =>
+                {
+                    completionSource.TrySetResult(process.ExitCode);
+                };
+                if (process.Start())
+                {
+                    var output = process.StandardOutput.ReadToEndAsync();
+                    var error = process.StandardError.ReadToEndAsync();
+                    if (await Task.WhenAny(completionSource.Task, Task.Delay(TimeSpan.FromSeconds(20))) != completionSource.Task)
+                    {
+                        try { process.Kill(); } catch (InvalidOperationException) { }
+                        throw new TimeoutException("ADB 操作超时，请检查 USB 连接后重试。");
+                    }
+                    int exitCode = await completionSource.Task;
+                    await output;
+                    string errorText = await error;
+                    if (exitCode != 0)
+                        throw new InvalidOperationException($"ADB 执行失败 ({exitCode})：{errorText.Trim()}");
+                    return exitCode;
+                }
+                throw new InvalidOperationException("无法启动 ADB。");
             }
-            return 0;
         }
 
         public static async Task<string> RunAdbShellCommandAsync(AdbClient adbClient, string command, DeviceData device)
         {
             var receiver = new ConsoleOutputReceiver();
-            await adbClient.ExecuteRemoteCommandAsync(command, device, receiver, CancellationToken.None);
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+                await adbClient.ExecuteRemoteCommandAsync(command, device, receiver, timeout.Token);
             return receiver.ToString() ?? string.Empty;
         }
 
@@ -153,7 +172,8 @@ namespace AudioShare
 
         public static string FindAdbPath()
         {
-            List<string> pathDirectories = Environment.GetEnvironmentVariable("PATH").Split(';').ToList();
+            List<string> pathDirectories = new List<string> { AppContext.BaseDirectory };
+            pathDirectories.AddRange((Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(';').Where(p => !string.IsNullOrWhiteSpace(p)));
             var mainModule = Process.GetCurrentProcess()?.MainModule;
             if (mainModule != null)
             {

@@ -41,7 +41,7 @@ namespace AudioShare
             RebuildChannelNames();
         }
         private TcpClient tcpClient = null;
-        readonly AdbClient adbClient = new AdbClient();
+        readonly AdbClient adbClient = Utils.CreateAdbClient();
         private string _remoteIP = string.Empty;
         private int _remotePort = -1;
         private readonly bool _isUSB = false;

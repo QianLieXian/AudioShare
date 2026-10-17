@@ -1,4 +1,4 @@
-﻿using Microsoft.Toolkit.Uwp.Notifications;
+using Microsoft.Toolkit.Uwp.Notifications;
 using NAudio.CoreAudioApi;
 using SharpAdbClient;
 using System;
@@ -304,78 +304,100 @@ namespace AudioShare
             }
         }
 
-        readonly AdbClient _adbClient = new AdbClient();
+        readonly AdbClient _adbClient = Utils.CreateAdbClient();
+        private bool _refreshingSpeakers;
         public async Task RefreshSpeakers()
         {
-            var connectedSpeakers = Speakers.Where(speaker => speaker.Connected).ToList();
-            if (IsUSB)
+            if (_refreshingSpeakers) return;
+            _refreshingSpeakers = true;
+            try
             {
-                string adbPath = Utils.FindAdbPath();
-                if (string.IsNullOrWhiteSpace(adbPath))
+                var connectedSpeakers = Speakers.Where(speaker => speaker.Connected).ToList();
+                if (IsUSB)
                 {
-                    IsUSB = false;
-                    Stop();
-                    return;
-                }
-                AdbLoading = true;
-                await Utils.RunCommandAsync(adbPath, "start-server");
-                await Utils.RunCommandAsync(adbPath, "devices");
-                var devices = _adbClient.GetDevices();
-                Speakers.Clear();
-                devices.Sort((a, b) => a.Name.CompareTo(b.Name));
-                foreach (var item in devices)
-                {
-                    if (item.State != SharpAdbClient.DeviceState.Online) continue;
-                    var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Serial);
-                    if (connectedSpeaker != null)
+                    string adbPath = Utils.FindAdbPath();
+                    if (string.IsNullOrWhiteSpace(adbPath))
                     {
-                        Speakers.Add(connectedSpeaker);
+                        IsUSB = false;
+                        Stop();
+                        return;
                     }
-                    else
+                    AdbLoading = true;
+                    await Utils.RunCommandAsync(adbPath, "start-server");
+                    await Utils.RunCommandAsync(adbPath, "devices");
+                    var devices = await Task.Run(() => _adbClient.GetDevices());
+                    Speakers.Clear();
+                    devices.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+                    foreach (var item in devices)
                     {
-                        var marketingName = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.config.marketing_name", item);
-                        if (string.IsNullOrWhiteSpace(marketingName))
+                        if (item.State != SharpAdbClient.DeviceState.Online) continue;
+                        var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Serial);
+                        if (connectedSpeaker != null)
                         {
-                            var manufacturer = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.product.manufacturer", item);
-                            marketingName = $"{manufacturer.Trim()} {item.Model}";
+                            Speakers.Add(connectedSpeaker);
                         }
-                        var savedSpeaker = _settings.AdbDevices.FirstOrDefault(m => m.Id == item.Serial);
-                        var speaker = new Speaker(_dispatcher, item.Serial, marketingName.Trim(), savedSpeaker?.Channel ?? AudioChannel.None);
-                        speaker.Remove += OnRemoveSpeaker;
-                        speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                        Speakers.Add(speaker);
+                        else
+                        {
+                            var marketingName = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.config.marketing_name", item);
+                            if (string.IsNullOrWhiteSpace(marketingName))
+                            {
+                                var manufacturer = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.product.manufacturer", item);
+                                marketingName = $"{manufacturer.Trim()} {item.Model}";
+                            }
+                            var savedSpeaker = _settings.AdbDevices.FirstOrDefault(m => m.Id == item.Serial);
+                            var speaker = new Speaker(_dispatcher, item.Serial, marketingName.Trim(), savedSpeaker?.Channel ?? AudioChannel.None);
+                            speaker.Remove += OnRemoveSpeaker;
+                            speaker.ConnectStatusChanged += OnConnectStatusChanged;
+                            Speakers.Add(speaker);
+                        }
+                    }
+                    AdbLoading = false;
+                }
+                else
+                {
+                    Speakers.Clear();
+                    HashSet<string> addresses = new HashSet<string>();
+                    foreach (var item in _settings.IPDevices)
+                    {
+                        if (addresses.Contains(item.Id)) continue;
+                        addresses.Add(item.Id);
+                        var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Id);
+                        if (connectedSpeaker != null)
+                        {
+                            Speakers.Add(connectedSpeaker);
+                        }
+                        else
+                        {
+                            var speaker = new Speaker(_dispatcher, item.Id, item.Channel);
+                            speaker.Remove += OnRemoveSpeaker;
+                            speaker.ConnectStatusChanged += OnConnectStatusChanged;
+                            Speakers.Add(speaker);
+                        }
                     }
                 }
+                foreach (var speaker in connectedSpeakers)
+                {
+                    if (!Speakers.Any(m => m.Id == speaker.Id))
+                    {
+                        speaker.Dispose();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    string logDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioShare", "logs");
+                    Directory.CreateDirectory(logDirectory);
+                    File.AppendAllText(Path.Combine(logDirectory, "usb-refresh.log"), $"{DateTime.Now:O} {ex}{Environment.NewLine}");
+                }
+                catch (Exception) { }
+                MessageBox.Show("USB 刷新失败，请检查连接后重试。\n" + ex.Message, "音频同享");
+            }
+            finally
+            {
                 AdbLoading = false;
-            }
-            else
-            {
-                Speakers.Clear();
-                HashSet<string> addresses = new HashSet<string>();
-                foreach (var item in _settings.IPDevices)
-                {
-                    if (addresses.Contains(item.Id)) continue;
-                    addresses.Add(item.Id);
-                    var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Id);
-                    if (connectedSpeaker != null)
-                    {
-                        Speakers.Add(connectedSpeaker);
-                    }
-                    else
-                    {
-                        var speaker = new Speaker(_dispatcher, item.Id, item.Channel);
-                        speaker.Remove += OnRemoveSpeaker;
-                        speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                        Speakers.Add(speaker);
-                    }
-                }
-            }
-            foreach (var speaker in connectedSpeakers)
-            {
-                if (!Speakers.Any(m => m.Id == speaker.Id))
-                {
-                    speaker.Dispose();
-                }
+                _refreshingSpeakers = false;
             }
         }
 
@@ -494,7 +516,7 @@ namespace AudioShare
 
         private bool CanRefreshSpeakers(object sender)
         {
-            return true;
+            return !_refreshingSpeakers;
         }
 
         private bool CanAddIPSpeaker(object sender)
