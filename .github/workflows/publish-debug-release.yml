@@ -1,0 +1,97 @@
+name: Publish audio compatibility test release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing tag to build and publish
+        required: true
+        default: coloros12-audiofix-20261017
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: audio-test-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+          fetch-depth: 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and check Android debug APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          mkdir -p ../artifacts/validation
+          bash ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon --max-workers=2 2>&1 | tee ../artifacts/validation/android-build.log
+          cp app/build/outputs/apk/debug/app-debug.apk ../artifacts/AudioShare-ColorOS12-debug.apk
+          cp app/build/reports/lint-results-debug.* ../artifacts/validation/
+          cp app/build/test-results/testDebugUnitTest/TEST-*.xml ../artifacts/validation/
+
+      - name: Publish Windows x64 executable
+        run: |
+          set -euo pipefail
+          dotnet publish windows/AudioShare.csproj -c Release -f net6.0-windows10.0.17763.0 -r win-x64 --self-contained true -p:EnableWindowsTargeting=true -p:PublishSingleFile=true -o "$RUNNER_TEMP/audioshare-windows" --nologo 2>&1 | tee artifacts/validation/windows-publish.log
+          cp "$RUNNER_TEMP/audioshare-windows/AudioShare.exe" artifacts/AudioShare-win-x64.exe
+
+      - name: Package source and diagnostics
+        run: |
+          set -euo pipefail
+          cp aireadm.md artifacts/aireadm.md
+          python3 - <<'PY'
+          import hashlib
+          import pathlib
+          import subprocess
+          import zipfile
+          out = pathlib.Path('artifacts')
+          paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          with zipfile.ZipFile(out / 'AudioShare-ColorOS12-debug.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
+              for name in paths:
+                  if name and pathlib.Path(name).is_file():
+                      archive.write(name, 'source/' + name)
+              archive.write('aireadm.md', 'aireadm.md')
+              archive.write(out / 'AudioShare-ColorOS12-debug.apk', 'AudioShare.apk')
+              archive.write(out / 'AudioShare-win-x64.exe', 'AudioShare.exe')
+              for path in (out / 'validation').iterdir():
+                  archive.write(path, 'validation/' + path.name)
+          assets = sorted(path for path in out.iterdir() if path.is_file())
+          (out / 'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in assets))
+          PY
+
+      - name: Upload assets and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" artifacts/AudioShare-ColorOS12-debug.apk artifacts/AudioShare-win-x64.exe artifacts/AudioShare-ColorOS12-debug.zip artifacts/aireadm.md artifacts/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease --repo "$GITHUB_REPOSITORY"
+
+      - name: Preserve build output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-compatibility-build
+          path: artifacts/
+          retention-days: 14
