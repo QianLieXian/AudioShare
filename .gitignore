@@ -1,1 +1,13 @@
 .vscode
+__pycache__/
+*.py[cod]
+.gradle/
+/android/build/
+/android/local.properties
+/android/app/build/
+/android/app/.cxx/
+/windows/bin/
+/windows/obj/
+
+/tools/pcm-sender-tests/bin/
+/tools/pcm-sender-tests/obj/

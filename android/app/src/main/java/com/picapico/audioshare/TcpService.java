@@ -1,6 +1,5 @@
 package com.picapico.audioshare;
 
-import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -33,6 +32,7 @@ import com.picapico.audioshare.audio.AudioApi;
 import com.picapico.audioshare.audio.AudioOutputEngine;
 import com.picapico.audioshare.audio.AudioOutputFactory;
 import com.picapico.audioshare.audio.PcmStream;
+import com.picapico.audioshare.audio.PcmPacketQueue;
 import com.picapico.audioshare.musiche.player.AudioPlayer;
 import com.picapico.audioshare.musiche.HttpServer;
 import com.picapico.audioshare.musiche.notification.NotificationService;
@@ -49,6 +49,11 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class TcpService extends NotificationService {
     private static final String TAG = "AudioShareService";
@@ -56,7 +61,7 @@ public class TcpService extends NotificationService {
     public  static final String CHANNEL_ID = "com.picapico.audio_share";
     public static int NOTIFICATION_ID = 1;
     private final IBinder binder = new TcpBinder();
-    private MessageListener mListener;
+    private volatile MessageListener mListener;
     private volatile LocalServerSocket localServerSocket = null;
     private volatile ServerSocket serverSocket = null;
     private AudioManager mAudioManager = null;
@@ -74,7 +79,39 @@ public class TcpService extends NotificationService {
     };
     private WakeLockManager mWakeLockManager;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private HttpServer httpServer;
+    private volatile HttpServer httpServer;
+    private final ExecutorService tcpHandshakes = handshakeExecutor("TCP");
+    private final ExecutorService adbHandshakes = handshakeExecutor("ADB");
+    private volatile int activeTransportMode = -1;
+
+    // Never block the accept loop on a partial hello, and never queue unbounded sockets.
+    private static ExecutorService handshakeExecutor(String transport) {
+        return new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
+                new SynchronousQueue<>(), runnable -> new Thread(runnable, "AudioShare-" + transport + "-hello"));
+    }
+
+    public int getActiveTransportMode() { return activeTransportMode; }
+
+    private void submitClient(Closeable socket, ExecutorService executor) {
+        try {
+            executor.execute(() -> {
+                try {
+                    processSocketClient(socket);
+                } catch (IOException | RuntimeException e) {
+                    closeQuietly(socket);
+                    if (!destroyed) Log.d(TAG, "Client handshake ended: " + e);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            closeQuietly(socket);
+        }
+    }
+
+    private static void closeQuietly(Closeable closer) {
+        if (closer != null) {
+            try { closer.close(); } catch (IOException ignored) { }
+        }
+    }
     private SharedPreferences mSharedPreferences;
     @Override
     public void onCreate() {
@@ -108,6 +145,8 @@ public class TcpService extends NotificationService {
         super.onDestroy();
         destroyed = true;
         if (broadcastTimer != null) broadcastTimer.cancel();
+        tcpHandshakes.shutdownNow();
+        adbHandshakes.shutdownNow();
         closePlayer();
         stopForeground(true);
         Log.i(TAG, "Service on destroy");
@@ -131,20 +170,13 @@ public class TcpService extends NotificationService {
     }
 
     private byte readHead(InputStream stream) throws IOException {
-        int bufferLength = HEAD.length();
-        byte[] buffer = new byte[bufferLength];
-        int offset = 0;
-        int bytesRead;
-        while (offset < bufferLength &&
-                (bytesRead = stream.read(buffer, offset, bufferLength - offset)) != -1){
-            offset += bytesRead;
+        byte[] bytes = new byte[HEAD.length()];
+        DataInputStream data = new DataInputStream(stream);
+        data.readFully(bytes);
+        for (int i = 0; i < bytes.length; i++) {
+            if (Character.toLowerCase((char) bytes[i]) != HEAD.charAt(i)) return 0;
         }
-        if(new String(buffer).equalsIgnoreCase(HEAD)){
-            while ((bytesRead = stream.read(buffer, 0, 1)) != -1){
-                if(bytesRead >= 1) return buffer[0];
-            }
-        }
-        return 0;
+        return data.readByte();
     }
 
     private void processControlStream(byte command, InputStream stream) {
@@ -159,18 +191,14 @@ public class TcpService extends NotificationService {
         }else if(command == 3) {
             PlayerVisualizer.updateTimeMillis();
         }else if(command == 4) {
-            if(getPlaying() && getPlayerCloser() != null){
-                try {
-                    getPlayerCloser().close();
-                } catch (IOException ignored) {
-                }
-                setPlayerCloser(null);
-                for (int i = 0; i < 10; i++) {
-                    if(!getPlaying()) break;
-                    try {
-                        Thread.sleep(50);
-                    } catch (InterruptedException ignored) {
-                    }
+            closePlayer();
+            synchronized (this) {
+                long end = android.os.SystemClock.elapsedRealtime() + 500;
+                while (isPlaying) {
+                    long remaining = end - android.os.SystemClock.elapsedRealtime();
+                    if (remaining <= 0) break;
+                    try { wait(remaining); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
                 }
             }
         }
@@ -206,35 +234,53 @@ public class TcpService extends NotificationService {
         }
         byte command = readHead(stream);
         Log.i(TAG, "client connected: " + command);
-        if(command == 1 && !getPlaying()){
+        final boolean realtime = command == PcmStream.V2_COMMAND;
+        if((command == 1 || realtime) && !getPlaying()){
             int sampleRate = PcmStream.readInt(stream);
             int channel = PcmStream.normalizeChannelMask(PcmStream.readInt(stream));
             PcmStream.validateFormat(sampleRate, channel);
             int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
-            int bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRate, channel, audioFormat);
-            if (bufferSizeInBytes <= 0) {
+            final int wireChannels = Integer.bitCount(channel);
+            int targetMask = channel;
+            int candidateBuffer = AudioTrack.getMinBufferSize(sampleRate, targetMask, audioFormat);
+            if (candidateBuffer <= 0 && wireChannels > 2) {
+                targetMask = AudioFormat.CHANNEL_OUT_STEREO;
+                candidateBuffer = AudioTrack.getMinBufferSize(sampleRate, targetMask, audioFormat);
+            }
+            if (candidateBuffer <= 0) {
                 throw new IOException("Unsupported PCM format: rate=" + sampleRate + " mask=" + channel);
             }
-            if(isLocal){
+            final int outputMask = targetMask;
+            final int bufferSizeInBytes = candidateBuffer;
+            int receiveBytes = realtime
+                    ? Math.max(1024, PcmStream.v2MaximumBytes(sampleRate, Integer.bitCount(channel) * 2) * 2)
+                    : bufferSizeInBytes;
+            if (isLocal) {
                 ((LocalSocket)socket).setSoTimeout(30000);
-                ((LocalSocket)socket).setReceiveBufferSize(bufferSizeInBytes);
-            }else {
+                try { ((LocalSocket)socket).setReceiveBufferSize(receiveBytes); }
+                catch (IOException ignored) { /* OEM socket may not expose tuning. */ }
+            } else {
                 ((Socket)socket).setSoTimeout(30000);
-                ((Socket)socket).setReceiveBufferSize(bufferSizeInBytes);
+                try { ((Socket)socket).setReceiveBufferSize(receiveBytes); }
+                catch (IOException ignored) { /* Keep the OS default. */ }
             }
             if (!claimPlayer(socket)) {
                 socket.close();
                 return;
             }
+            final boolean adb = isLocal;
             new Thread(() -> playAudio(
                     sampleRate,
                     channel,
+                    outputMask,
                     audioFormat,
                     bufferSizeInBytes,
                     socket,
                     stream,
-                    outputStream
-            )).start();
+                    outputStream,
+                    realtime,
+                    adb
+            ), "AudioShare-PCM-output").start();
         }else {
             processControlStream(command, stream);
             socket.close();
@@ -251,7 +297,7 @@ public class TcpService extends NotificationService {
                     clientSocket = localServerSocket.accept();
                     Log.i(TAG, "local server client accept");
                     clientSocket.setSoTimeout(5000);
-                    processSocketClient(clientSocket);
+                    submitClient(clientSocket, adbHandshakes);
                 } catch (Exception e) {
                     if(clientSocket != null){
                         try {
@@ -313,7 +359,7 @@ public class TcpService extends NotificationService {
                     clientSocket = serverSocket.accept();
                     clientSocket.setTcpNoDelay(true);
                     clientSocket.setSoTimeout(5000);
-                    processSocketClient(clientSocket);
+                    submitClient(clientSocket, tcpHandshakes);
                 } catch (Exception e) {
                     if(clientSocket != null){
                         try {
@@ -342,6 +388,7 @@ public class TcpService extends NotificationService {
 
     private synchronized void setPlaying(boolean playing) {
         isPlaying = playing;
+        if (!playing) notifyAll();
     }
 
     private synchronized boolean claimPlayer(Closeable closer) {
@@ -399,24 +446,17 @@ public class TcpService extends NotificationService {
         return mSharedPreferences.getBoolean("http-server", true) && httpServer != null;
     }
 
-    @SuppressLint("ApplySharedPref")
     public synchronized void setHttpRunning(boolean running) {
-        if(running) {
-            mSharedPreferences.edit().putBoolean("http-server", true).apply();
+        mSharedPreferences.edit().putBoolean("http-server", running).apply();
+        if (running) {
             startHttpServer();
-        }else {
-            String message = getResources().getString(R.string.musiche_closed) + ", " + getResources().getString(R.string.effective_after_restart);
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-            final Intent intent = getPackageManager().getLaunchIntentForPackage(getPackageName());
-            if(intent != null){
-                startActivity(intent);
-            }
-            mSharedPreferences.edit().putBoolean("http-server", false).commit();
-            android.os.Process.killProcess(android.os.Process.myPid());
+        } else {
+            HttpServer current = httpServer;
+            httpServer = null;
+            setMediaSessionCallback(null);
+            if (current != null) current.stop();
         }
-        if(mListener != null){
-            notifyMessage();
-        }
+        notifyMessage();
     }
 
     private AudioApi resolveAudioApiPreference() {
@@ -464,23 +504,32 @@ public class TcpService extends NotificationService {
         if(httpServer != null) httpServer.setVersionName(versionName);
     }
 
-    private void playAudio(int sampleRateInHz, int channelConfig, int audioEncoding, int bufferSizeInBytes, Closeable closer, InputStream inputStream, OutputStream outputStream){
-        long receivedBytes = 0;
+    private void playAudio(int sampleRateInHz, int wireChannelConfig, int channelConfig,
+                           int audioEncoding, int bufferSizeInBytes,
+                           Closeable closer, InputStream inputStream, OutputStream outputStream,
+                           boolean realtime, boolean adb){
+        java.util.concurrent.atomic.AtomicLong receivedBytes = new java.util.concurrent.atomic.AtomicLong();
         long writtenBytes = 0;
         long nextStats = 0;
+        PcmPacketQueue queue = null;
+        Thread reader = null;
         try {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO); }
+            catch (RuntimeException ignored) { }
             initNotification();
             mWakeLockManager.acquireWakeLock();
-            if(httpServer != null) httpServer.getAudioPlayer().pause();
+            HttpServer music = httpServer;
+            if(music != null) music.getAudioPlayer().pause();
             int channelCount = Integer.bitCount(channelConfig);
-            if (channelCount <= 0) channelCount = 2;
+            int wireChannelCount = Integer.bitCount(wireChannelConfig);
             Log.i(TAG, "PCM start: manufacturer=" + Build.MANUFACTURER + " model=" + Build.MODEL
                     + " sdk=" + Build.VERSION.SDK_INT + " api=" + mAudioApi
                     + " rate=" + sampleRateInHz + " mask=" + channelConfig
-                    + " channels=" + channelCount + " buffer=" + bufferSizeInBytes);
+                    + " channels=" + channelCount + " wireChannels=" + wireChannelCount
+                    + " buffer=" + bufferSizeInBytes);
             boolean prepared = false;
             try {
-                mAudioEngine = AudioOutputFactory.create(mAudioApi);
+                mAudioEngine = AudioOutputFactory.create(mAudioApi, realtime);
                 prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig, audioEncoding, bufferSizeInBytes);
             } catch (LinkageError | RuntimeException e) {
                 Log.w(TAG, "preferred audio engine unavailable", e);
@@ -491,6 +540,19 @@ public class TcpService extends NotificationService {
                 mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
                 prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig, audioEncoding, bufferSizeInBytes);
             }
+            if (!prepared && channelCount > 2) {
+                // Some OEM implementations report a valid min buffer for an output
+                // they cannot actually open. Keep wire framing and mix locally.
+                channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
+                channelCount = 2;
+                bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRateInHz, channelConfig, audioEncoding);
+                if (bufferSizeInBytes > 0) {
+                    mAudioEngine.release();
+                    mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
+                    prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig,
+                            audioEncoding, bufferSizeInBytes);
+                }
+            }
             if (!prepared) {
                 Log.e(TAG, "prepare audio engine failed");
                 mAudioEngine.release();
@@ -498,12 +560,15 @@ public class TcpService extends NotificationService {
                 return;
             }
             if (!requestAudioFocus()) throw new IOException("Audio focus denied");
-            byte[] buffer = new byte[bufferSizeInBytes];
+            int frameSize = wireChannelCount * 2;
+            int maximum = realtime ? PcmStream.v2MaximumBytes(sampleRateInHz, frameSize) : PcmStream.MAX_PACKET_BYTES;
+            byte[] buffer = new byte[realtime ? maximum : Math.min(bufferSizeInBytes, maximum)];
             int dataLength;
             try {
                 mAudioEngine.start();
             } catch (RuntimeException e) {
-                if (mAudioEngine instanceof com.picapico.audioshare.audio.AudioTrackEngine) throw e;
+                if (mAudioEngine instanceof com.picapico.audioshare.audio.AudioTrackEngine
+                        && !realtime && mAudioApi == AudioApi.AUDIO_TRACK) throw e;
                 Log.w(TAG, "preferred engine start failed, fallback to AudioTrack", e);
                 mAudioEngine.release();
                 mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
@@ -521,26 +586,45 @@ public class TcpService extends NotificationService {
             Log.i(TAG, "play audio ready to read: engine=" + mAudioEngine.getClass().getSimpleName()
                     + " session=" + sessionId + " mediaVolume="
                     + mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
-            outputStream.write(new byte[1]);
+            outputStream.write(realtime ? PcmStream.V2_READY : 0);
             outputStream.flush();
             mSocketOutputStream = outputStream;
+            activeTransportMode = (realtime ? 2 : 0) + (adb ? 1 : 0);
             notifyMessage();
             DataInputStream stream = new DataInputStream(inputStream);
+            if (realtime) {
+                // Read independently of the Android HAL. If it stalls, the network reader
+                // replaces oldest PCM rather than letting TCP accumulate a delayed stream.
+                int bufferedBytes = ((sampleRateInHz * 55 + 999) / 1000) * frameSize;
+                queue = new PcmPacketQueue(5, maximum, 65, bufferedBytes);
+                final PcmPacketQueue target = queue;
+                reader = new Thread(() -> readRealtime(stream, frameSize, maximum, target, receivedBytes),
+                        "AudioShare-PCM-reader");
+                reader.start();
+            }
             while (!destroyed) {
-                dataLength = PcmStream.readFrameLength(stream, channelCount * 2);
-                if (dataLength == 0) continue;
-                if (dataLength > buffer.length) buffer = new byte[dataLength];
-                stream.readFully(buffer, 0, dataLength);
-                receivedBytes += dataLength;
-                if (httpServer != null && httpServer.getAudioPlayer().isPlaying()) continue;
-                // One thread owns the buffer and engine, including release. Never overwrite
-                // PCM while a blocking write is using it; finish partial writes as well.
+                if (realtime) {
+                    dataLength = queue.take(buffer);
+                    if (dataLength < 0) break;
+                } else {
+                    dataLength = PcmStream.readFrameLength(stream, frameSize);
+                    if (dataLength == 0) continue;
+                    if (dataLength > buffer.length) buffer = new byte[dataLength];
+                    stream.readFully(buffer, 0, dataLength);
+                    receivedBytes.addAndGet(dataLength);
+                }
+                music = httpServer;
+                if (music != null && music.getAudioPlayer().isPlaying()) continue;
+                if (wireChannelCount != channelCount) {
+                    dataLength = PcmStream.downmixToStereo(buffer, dataLength, wireChannelConfig);
+                }
                 PcmStream.writeFully(mAudioEngine, buffer, dataLength);
                 writtenBytes += dataLength;
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (now >= nextStats) {
-                    Log.i(TAG, "PCM progress: receivedBytes=" + receivedBytes
+                    Log.i(TAG, "PCM progress: receivedBytes=" + receivedBytes.get()
                             + " writtenBytes=" + writtenBytes + " peak=" + PcmStream.peak16(buffer, dataLength)
+                            + " droppedPackets=" + (queue == null ? 0 : queue.getDropped())
                             + " mediaVolume=" + mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
                     nextStats = now + 10000;
                 }
@@ -548,6 +632,10 @@ public class TcpService extends NotificationService {
         } catch (Exception e) {
             Log.e(TAG, "play audio error", e);
         } finally {
+            activeTransportMode = -1;
+            if (queue != null) queue.close(null);
+            closeQuietly(closer);
+            if (reader != null) reader.interrupt();
             PlayerVisualizer.stopBase();
             try {
                 inputStream.close();
@@ -567,7 +655,26 @@ public class TcpService extends NotificationService {
             setPlayerCloser(null);
             setPlaying(false);
             if (mListener != null) notifyMessage();
-            Log.i(TAG, "play audio ended: receivedBytes=" + receivedBytes + " writtenBytes=" + writtenBytes);
+            Log.i(TAG, "play audio ended: receivedBytes=" + receivedBytes.get() + " writtenBytes=" + writtenBytes);
+        }
+    }
+
+    private static void readRealtime(DataInputStream stream, int frameSize, int maximum,
+                                     PcmPacketQueue queue, java.util.concurrent.atomic.AtomicLong receivedBytes) {
+        byte[] packet = new byte[maximum];
+        IOException failure = null;
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                int length = PcmStream.readFrameLength(stream, frameSize, maximum);
+                if (length == 0) continue;
+                stream.readFully(packet, 0, length);
+                receivedBytes.addAndGet(length);
+                queue.offer(packet, length, System.nanoTime());
+            }
+        } catch (IOException e) {
+            failure = e;
+        } finally {
+            queue.close(failure);
         }
     }
 

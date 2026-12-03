@@ -1,7 +1,6 @@
 ﻿using Microsoft.Win32;
 using PicaPico;
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -25,6 +24,9 @@ namespace AudioShare
         private ResourceDictionary zhRD;
         private ResourceDictionary enRD;
         private readonly Model _model;
+        private NamedPipeServerStream _activationPipe;
+        private bool _exiting;
+        private bool _loaded;
 
         public MainWindow()
         {
@@ -36,7 +38,7 @@ namespace AudioShare
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
             InitNotify();
-            InitNamedPipeServerStream();
+            _ = ListenForActivationAsync();
         }
 
         private void InitWindowBackdropType()
@@ -108,22 +110,32 @@ namespace AudioShare
             }
         }
 
-        private async void InitNamedPipeServerStream()
+        private async Task ListenForActivationAsync()
         {
-            NamedPipeServerStream serverStream = new NamedPipeServerStream("_AUDIO_SHARE_PIPE", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-            try
+            while (!_exiting)
             {
-                await serverStream.WaitForConnectionAsync();
-                Dispatcher.Invoke(() =>
+                try
                 {
-                    ShowWindow();
-                });
-                serverStream.Close();
+                    using (var pipe = new NamedPipeServerStream("_AUDIO_SHARE_PIPE", PipeDirection.InOut,
+                        1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+                    {
+                        _activationPipe = pipe;
+                        await pipe.WaitForConnectionAsync();
+                        if (!_exiting) await Dispatcher.InvokeAsync(ShowWindow);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (_exiting) break;
+                    Logger.Error("Window activation pipe: " + ex.Message);
+                    // A busy or unavailable pipe must not recursively retry on the UI thread.
+                    await Task.Delay(500);
+                }
+                finally
+                {
+                    _activationPipe = null;
+                }
             }
-            catch (Exception)
-            {
-            }
-            InitNamedPipeServerStream();
         }
 
         private void InitLanguage()
@@ -141,8 +153,12 @@ namespace AudioShare
         {
             if (e.Category == UserPreferenceCategory.Locale)
             {
-                SetLanguage(System.Globalization.CultureInfo.InstalledUICulture.Name.ToLower().Contains("zh"));
-                _model.UpdateTitle();
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (_exiting) return;
+                    SetLanguage(System.Globalization.CultureInfo.InstalledUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
+                    _model.UpdateTitle();
+                });
             }
         }
 
@@ -150,7 +166,8 @@ namespace AudioShare
         {
             var currentRD = isChinese ? zhRD : enRD;
             Languages.Language.SetLanguage(currentRD);
-            Application.Current.Resources.MergedDictionaries.Add(currentRD);
+            if (!Application.Current.Resources.MergedDictionaries.Contains(currentRD))
+                Application.Current.Resources.MergedDictionaries.Add(currentRD);
             Application.Current.Resources.MergedDictionaries.Remove(isChinese ? enRD : zhRD);
             Speaker.RefreshChannelNames();
         }
@@ -188,6 +205,7 @@ namespace AudioShare
 
         private void MainWindow_Closing(object sender, CancelEventArgs e)
         {
+            if (_exiting) return;
             e.Cancel = true;
             WindowState = WindowState.Minimized;
             Hide();
@@ -195,23 +213,30 @@ namespace AudioShare
 
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            if (_loaded) return;
+            _loaded = true;
 #if DEBUG
 #else
             WindowState = WindowState.Minimized;
 #endif
-            _model.RefreshAudios();
+            try { _model.RefreshAudios(); }
+            catch (Exception ex) { Logger.Error("Audio device discovery: " + ex.Message); }
             await _model.RefreshSpeakers();
+            if (_exiting) return;
 #if DEBUG
 #else
-            List<Task> tasks = new List<Task>();
-            foreach (var speaker in _model.Speakers)
+            if (_model.AutoConnectVisible)
             {
-                if (speaker.UnConnected && speaker.ChannelSelected.Key != AudioChannel.None)
-                {
-                    tasks.Add(speaker.Connect());
-                }
+                if (_model.HasConfiguredReceivers)
+                    await _model.ConnectPreferredAsync(allowUnconfigured: false);
             }
-            await Task.WhenAll(tasks);
+            else
+            {
+                var tasks = _model.Speakers.Where(speaker => speaker.UnConnected &&
+                    speaker.ChannelSelected.Key != AudioChannel.None).Select(speaker => speaker.Connect()).ToList();
+                await Task.WhenAll(tasks);
+            }
+            if (_exiting) return;
             if (_model.Speakers.Any(m => m.Connected))
             {
                 Hide();
@@ -220,20 +245,21 @@ namespace AudioShare
             {
                 ShowWindow();
             }
-            if (_model.IsUSB && _model.Speakers.Count == 0)
-            {
-                _model.IsUSB = false;
-            }
 #endif
         }
 
         private void Exit(object sender, RoutedEventArgs e)
         {
-            notifyIcon.Dispose();
-            _model.Stop();
-            AudioManager.SetDevice(null, 0);
+            if (_exiting) return;
+            _exiting = true;
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            ThemeListener.ThemeChanged -= ApplyTheme;
+            _activationPipe?.Dispose();
+            notifyIcon?.Dispose();
             _model.ResetSpeakerSetting();
-            Settings.Load().Save();
+            _model.Shutdown();
+            try { Settings.Load().Save(); }
+            catch (Exception ex) { Logger.Error("Save settings on exit: " + ex.Message); }
             Application.Current.Shutdown();
         }
     }

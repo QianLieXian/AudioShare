@@ -1,0 +1,5 @@
+<resources>
+    <color name="receiver_idle">#D4DFEE</color>
+    <color name="receiver_active">#8DDFB1</color>
+    <color name="receiver_panel_stroke">#424A55</color>
+</resources>

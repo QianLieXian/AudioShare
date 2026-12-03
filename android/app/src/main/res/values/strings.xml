@@ -1,14 +1,33 @@
 <resources>
     <string name="app_name">Audio Share</string>
     <string name="title">Audio Share</string>
-    <string name="connected">Connected</string>
-    <string name="unconnected">NotConnected</string>
+    <string name="connected">Receiving audio</string>
+    <string name="unconnected">Waiting for your PC</string>
     <string name="musiche">Musiche</string>
-    <string name="musiche_closed">Musiche closed</string>
+    <string name="musiche_closed">Web controls are off</string>
     <string name="effective_after_restart">Effective after restart</string>
-    <string name="audio_api_label">Output API:</string>
+    <string name="audio_api_label">Audio output</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
     <string name="audio_api_aaudio">AudioTrack (low latency)</string>
     <string name="audio_api_reconnect">Output API changes take effect after reconnecting.</string>
+    <string name="receiver_status">Receiver status</string>
+    <string name="receiver_starting">Starting receiver…</string>
+    <string name="receiver_unavailable">Receiver not available</string>
+    <string name="connect_hint">Connect from the PC over ADB or your local network. Choose the connection method in the PC app.</string>
+    <string name="lan_addresses">Local network addresses</string>
+    <string name="no_lan_address">No local network address. ADB may still work.</string>
+    <string name="copy_lan_addresses">Copy addresses</string>
+    <string name="lan_addresses_copied">Addresses copied</string>
+    <string name="app_version">v%1$s · Android API %2$d</string>
+    <string name="audio_output_hint">Choose AudioTrack for compatibility. Other outputs depend on device support. Reconnect after changing.</string>
+    <string name="web_control">Web music controls</string>
+    <string name="web_control_starting">Finding the web address…</string>
+    <string name="web_control_error">Could not change the web controls</string>
+    <string name="no_browser">No browser app could open this address</string>
+    <string name="transport_lan_legacy">Local network · compatibility protocol</string>
+    <string name="transport_adb_legacy">ADB · compatibility protocol</string>
+    <string name="transport_lan_v2">Local network · protocol v2</string>
+    <string name="transport_adb_v2">ADB · protocol v2</string>
+    <string name="transport_unknown">Audio stream active</string>
 </resources>

@@ -6,13 +6,16 @@ import java.io.InputStream;
 
 /** Little-endian PCM16 wire protocol shared by USB and TCP connections. */
 public final class PcmStream {
+    public static final int V2_COMMAND = 5;
+    public static final int V2_READY = 0xa2;
     public static final int MAX_PACKET_BYTES = 2 * 1024 * 1024;
     private static final int SUPPORTED_CHANNELS = 0x18fc;
 
     private PcmStream() { }
 
     public static int readInt(InputStream input) throws IOException {
-        return Integer.reverseBytes(new DataInputStream(input).readInt());
+        return Integer.reverseBytes((input instanceof DataInputStream
+                ? (DataInputStream) input : new DataInputStream(input)).readInt());
     }
 
     public static int normalizeChannelMask(int mask) {
@@ -29,8 +32,17 @@ public final class PcmStream {
     }
 
     public static int readFrameLength(InputStream input, int frameSize) throws IOException {
+        return readFrameLength(input, frameSize, MAX_PACKET_BYTES);
+    }
+
+    public static int v2MaximumBytes(int sampleRate, int frameSize) {
+        // A sender typically emits 10 ms. At most 20 ms is accepted per packet.
+        return ((sampleRate + 49) / 50) * frameSize;
+    }
+
+    public static int readFrameLength(InputStream input, int frameSize, int maxPacketBytes) throws IOException {
         int length = readInt(input);
-        if (frameSize <= 0 || length < 0 || length > MAX_PACKET_BYTES || length % frameSize != 0) {
+        if (frameSize <= 0 || length < 0 || length > maxPacketBytes || length % frameSize != 0) {
             throw new IOException("Invalid PCM packet length: " + length + " frameSize=" + frameSize);
         }
         return length;
@@ -45,6 +57,40 @@ public final class PcmStream {
             }
             offset += written;
         }
+    }
+
+    /** Fallback for Android routes that cannot open a multichannel AudioTrack. */
+    public static int downmixToStereo(byte[] pcm, int length, int channelMask) {
+        int stride = Integer.bitCount(channelMask) * 2;
+        if (stride < 6 || length < 0 || length > pcm.length || length % stride != 0) {
+            throw new IllegalArgumentException("Invalid multichannel PCM for downmix");
+        }
+        int write = 0;
+        for (int frame = 0; frame < length; frame += stride) {
+            int left = 0, right = 0;
+            int read = frame;
+            for (int bits = channelMask; bits != 0; bits &= bits - 1) {
+                int channel = Integer.lowestOneBit(bits);
+                int x = (short) ((pcm[read] & 0xff) | (pcm[read + 1] << 8));
+                read += 2;
+                switch (channel) {
+                    case 0x4: left += x * 256; break;
+                    case 0x8: right += x * 256; break;
+                    case 0x10: left += x * 181; right += x * 181; break;
+                    case 0x20: left += x * 64; right += x * 64; break;
+                    case 0x40: case 0x800: left += x * 181; break;
+                    case 0x80: case 0x1000: right += x * 181; break;
+                    default: break;
+                }
+            }
+            int l = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, left / 256));
+            int r = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, right / 256));
+            pcm[write++] = (byte) l;
+            pcm[write++] = (byte) (l >> 8);
+            pcm[write++] = (byte) r;
+            pcm[write++] = (byte) (r >> 8);
+        }
+        return write;
     }
 
     public static int peak16(byte[] buffer, int length) {

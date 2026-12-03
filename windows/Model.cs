@@ -1,6 +1,5 @@
 using Microsoft.Toolkit.Uwp.Notifications;
 using NAudio.CoreAudioApi;
-using SharpAdbClient;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -8,16 +7,19 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeviceState = NAudio.CoreAudioApi.DeviceState;
 using NamePair = System.Collections.Generic.KeyValuePair<string, string>;
 using SampleRatePair = System.Collections.Generic.KeyValuePair<int, string>;
+using PathPair = System.Collections.Generic.KeyValuePair<AudioShare.ConnectionPath, string>;
 
 namespace AudioShare
 {
@@ -28,18 +30,29 @@ namespace AudioShare
 
         private readonly Dispatcher _dispatcher;
         private readonly DispatcherTimer _heartBeatTimer;
+        private readonly DispatcherTimer _deviceTimer;
+        private volatile bool _shutdown;
+        private const int MaxLanDevices = 64;
+        private const string NewLanAddress = "IP:8088";
         private UdpClient _udpListener;
         public Model()
         {
             _dispatcher = Dispatcher.CurrentDispatcher;
             AudioManager.OnVolumeNotification += OnVolumeChanged;
             ToastNotificationManagerCompat.OnActivated += OnToastActivated;
-            ConnectUdp();
+            _ = ListenForReceiversAsync();
             _heartBeatTimer = new DispatcherTimer();
             _heartBeatTimer.Tick += SendHeartbeat;
             _heartBeatTimer.Interval = TimeSpan.FromSeconds(5);
             _heartBeatTimer.IsEnabled = true;
             _heartBeatTimer.Start();
+            _deviceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _deviceTimer.Tick += (sender, args) =>
+            {
+                if (SelectedPath != ConnectionPath.Lan && AudioEnabled)
+                    _ = RefreshSpeakers();
+            };
+            _deviceTimer.Start();
         }
 
         private void SendHeartbeat(object sender, EventArgs e)
@@ -55,49 +68,63 @@ namespace AudioShare
 
         private void OnToastActivated(ToastNotificationActivatedEventArgsCompat e)
         {
-            var speaker = Speakers.FirstOrDefault(m => m.UnConnected && m.Id == e.Argument);
-            if (speaker != null)
+            _ = _dispatcher.InvokeAsync(() =>
             {
-                _ = speaker.Connect();
-            }
+                if (_shutdown) return;
+                var speaker = Speakers.FirstOrDefault(m => m.UnConnected && m.Id == e.Argument);
+                if (speaker != null) _ = speaker.Connect();
+            });
         }
 
-        private async void ConnectUdp()
+        private async Task ListenForReceiversAsync()
         {
             for (int i = 58261; i < 58271; i++)
             {
                 try
                 {
                     _udpListener = new UdpClient(i);
-                    _udpListener.EnableBroadcast = true;
+                    break;
                 }
-                catch (Exception)
+                catch (SocketException)
                 {
+                    // Another instance may already be using this port.
                 }
             }
             if (_udpListener == null) return;
-            while (true)
+            try
             {
-                await Task.Delay(1000);
-                UdpReceiveResult result = await _udpListener.ReceiveAsync();
-                if (result.Buffer.Length > 26) continue;
-                string message = Encoding.UTF8.GetString(result.Buffer);
-                Logger.Info("Received message " + result.RemoteEndPoint.Address.ToString());
-                var messages = message.Split('@');
-                if (messages.Length < 2 || messages[0] != "picapico-audio-share") continue;
-                if (int.TryParse(messages[1], out int port) && port > 0 && port < 65535)
+                while (!_shutdown)
                 {
-                    _dispatcher.Invoke(() =>
+                    var result = await _udpListener.ReceiveAsync().ConfigureAwait(false);
+                    if (result.Buffer.Length > 26) continue;
+                    string message = Encoding.UTF8.GetString(result.Buffer);
+                    var fields = message.Split('@');
+                    if (fields.Length != 2 || fields[0] != "picapico-audio-share" ||
+                        !int.TryParse(fields[1], out int port) || port < 1 || port > 65535)
+                        continue;
+                    await _dispatcher.InvokeAsync(() =>
                     {
-                        AddIPSpeaker(result.RemoteEndPoint.Address.ToString(), port);
+                        if (!_shutdown)
+                            AddIPSpeaker(result.RemoteEndPoint.Address, port);
                     });
                 }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Application shutdown disposes the pending ReceiveAsync.
+            }
+            catch (Exception ex)
+            {
+                if (!_shutdown) Logger.Error("Discovery stopped: " + ex.Message);
             }
         }
 
         private void OnVolumeChanged(object sender, int volume)
         {
-            if (VolumeFollowSystem) Volume = volume;
+            _ = _dispatcher.InvokeAsync(() =>
+            {
+                if (!_shutdown && VolumeFollowSystem) Volume = volume;
+            });
         }
 
         private readonly List<MMDevice> _audioDevices = new List<MMDevice>();
@@ -118,18 +145,23 @@ namespace AudioShare
         public void UpdateTitle()
         {
             OnPropertyChanged(nameof(Title));
+            OnPropertyChanged(nameof(ConnectionPaths));
+            OnPropertyChanged(nameof(PathMode));
+            OnPropertyChanged(nameof(DiscoveryStatus));
+            OnPropertyChanged(nameof(AutoConnectCaption));
         }
         public bool IsStartup
         {
             get => IsStartupEnabled();
             set
             {
-                SetStartup(value);
+                try { SetStartup(value); }
+                catch (Exception ex) { Logger.Error("Startup setting: " + ex.Message); }
             }
         }
         private int _connectedCount = 0;
         public bool Connected => _connectedCount > 0;
-        public bool AudioEnabled => _connectedCount <= 0 && _connectingCount <= 0;
+        public bool AudioEnabled => _connectedCount <= 0 && _connectingCount <= 0 && !_autoConnecting;
         public bool UnConnected => _connectedCount <= 0;
         public int ConnectedCount
         {
@@ -180,6 +212,7 @@ namespace AudioShare
             get => SampleRates.FirstOrDefault(m => m.Key == _settings.SampleRate);
             set
             {
+                if (value.Key <= 0 || _settings.SampleRate == value.Key) return;
                 _settings.SampleRate = value.Key;
                 var mDevice = _audioDevices.FirstOrDefault(m => m.ID == _settings.AudioId);
                 Stop();
@@ -191,7 +224,8 @@ namespace AudioShare
             get => _settings.Volume;
             set
             {
-                if(_settings.Volume == value) return;
+                value = Math.Max(0, Math.Min(100, value));
+                if (_settings.Volume == value) return;
                 _settings.Volume = value;
                 OnPropertyChanged(nameof(Volume));
                 foreach (var speaker in Speakers)
@@ -203,50 +237,74 @@ namespace AudioShare
                 }
             }
         }
-        private bool _adbLoading = false;
+        private bool _adbLoading;
         public bool AdbLoading
         {
             get => _adbLoading;
-            set
+            private set
             {
+                if (_adbLoading == value) return;
                 _adbLoading = value;
                 OnPropertyChanged(nameof(AdbLoading));
+                CommandManager.InvalidateRequerySuggested();
             }
         }
-        public bool IsIP => !_settings.IsUSB;
-        public bool IsUSB
+
+        public IReadOnlyList<PathPair> ConnectionPaths => new[]
         {
-            get => _settings.IsUSB;
+            new PathPair(ConnectionPath.Auto, Text("pathAuto")),
+            new PathPair(ConnectionPath.UsbAdb, Text("pathUsb")),
+            new PathPair(ConnectionPath.WirelessAdb, Text("pathWireless")),
+            new PathPair(ConnectionPath.Lan, Text("pathLan"))
+        };
+
+        public PathPair PathMode
+        {
+            get => ConnectionPaths.FirstOrDefault(path => path.Key == SelectedPath);
             set
             {
-                if (_settings.IsUSB == value) return;
+                if (string.IsNullOrEmpty(value.Value) || _settings.ConnectionPath == value.Key) return;
                 ResetSpeakerSetting();
-                _settings.IsUSB = value;
-                if (value && string.IsNullOrWhiteSpace(Utils.FindAdbPath()))
-                {
-                    _settings.IsUSB = false;
-                    MessageBox.Show(Application.Current.MainWindow, Languages.Language.GetLanguageText("adbMisMatch"),
-                        Application.Current.MainWindow.Title);
-                }
-                else
-                {
-                    _ = RefreshSpeakers();
-                }
-                OnPropertyChanged(nameof(IsUSB));
-                OnPropertyChanged(nameof(IsIP));
+                _settings.ConnectionPath = value.Key;
+                OnPropertyChanged(nameof(PathMode));
                 OnPropertyChanged(nameof(AddIPSpeakerVisible));
+                OnPropertyChanged(nameof(AutoConnectVisible));
+                UpdateSpeakerList();
+                _ = RefreshSpeakers();
             }
         }
-        private bool _addIPSpeakerVisible = true;
-        public bool AddIPSpeakerVisible
+
+        private ConnectionPath SelectedPath =>
+            Enum.IsDefined(typeof(ConnectionPath), _settings.ConnectionPath) ? _settings.ConnectionPath : ConnectionPath.Auto;
+        private bool IncludesLan => SelectedPath == ConnectionPath.Auto || SelectedPath == ConnectionPath.Lan;
+        public bool AddIPSpeakerVisible => IncludesLan;
+        public bool AutoConnectVisible => SelectedPath == ConnectionPath.Auto;
+
+        public bool PreferLegacyProtocol
         {
-            get => _addIPSpeakerVisible && IsIP;
+            get => _settings.PreferLegacyProtocol;
             set
             {
-                _addIPSpeakerVisible = value;
-                OnPropertyChanged(nameof(AddIPSpeakerVisible));
+                if (_settings.PreferLegacyProtocol == value) return;
+                _settings.PreferLegacyProtocol = value;
+                foreach (var speaker in Speakers) speaker.PreferLegacyProtocol = value;
+                OnPropertyChanged(nameof(PreferLegacyProtocol));
             }
         }
+
+        private string _discoveryStatusKey = "discoveryReady";
+        private object[] _discoveryStatusArgs = new object[0];
+        public string DiscoveryStatus => string.Format(Text(_discoveryStatusKey), _discoveryStatusArgs);
+
+        private void SetDiscoveryStatus(string key, params object[] args)
+        {
+            _discoveryStatusKey = key;
+            _discoveryStatusArgs = args;
+            OnPropertyChanged(nameof(DiscoveryStatus));
+        }
+
+        private static string Text(string key) => Languages.Language.GetLanguageText(key);
+
         public bool VolumeFollowSystem
         {
             get => _settings.VolumeFollowSystem;
@@ -281,7 +339,7 @@ namespace AudioShare
             {
                 _settings.Acrylic = value;
                 OnPropertyChanged(nameof(Acrylic));
-                _settings.Save();
+                SaveSettings();
             }
         }
 
@@ -300,142 +358,212 @@ namespace AudioShare
         {
             foreach (var speaker in Speakers)
             {
-                speaker.Dispose();
+                _ = speaker.DisconnectAsync();
             }
         }
 
-        readonly AdbClient _adbClient = Utils.CreateAdbClient();
         private bool _refreshingSpeakers;
+        private bool _autoConnecting;
+        private bool _cancelAuto;
+        private Speaker _autoSpeaker;
+        private List<AdbDeviceInfo> _adbDevices = new List<AdbDeviceInfo>();
+        public bool CanConnectManually => !_autoConnecting;
+        public bool HasConfiguredReceivers => Speakers.Any(x => x.ChannelSelected.Key != AudioChannel.None && x.Id != NewLanAddress);
+        public string AutoConnectCaption => Text(_autoConnecting ? "cancelConnect" : "autoConnect");
+        public RelayCommand ConnectPreferredCommand => new RelayCommand(sender =>
+        {
+            if (_autoConnecting)
+            {
+                _cancelAuto = true;
+                if (_autoSpeaker != null) _ = _autoSpeaker.DisconnectAsync();
+            }
+            else _ = ConnectPreferredAsync();
+        }, _ => _autoConnecting || (AudioEnabled && !_refreshingSpeakers &&
+            Speakers.Any(x => x.Id != NewLanAddress) && AutoConnectVisible));
+
         public async Task RefreshSpeakers()
         {
-            if (_refreshingSpeakers) return;
+            if (_shutdown || _refreshingSpeakers) return;
             _refreshingSpeakers = true;
             try
             {
-                var connectedSpeakers = Speakers.Where(speaker => speaker.Connected).ToList();
-                if (IsUSB)
+                ResetSpeakerSetting();
+                if (SelectedPath == ConnectionPath.Lan)
                 {
-                    string adbPath = Utils.FindAdbPath();
-                    if (string.IsNullOrWhiteSpace(adbPath))
-                    {
-                        IsUSB = false;
-                        Stop();
-                        return;
-                    }
-                    AdbLoading = true;
-                    await Utils.RunCommandAsync(adbPath, "start-server");
-                    await Utils.RunCommandAsync(adbPath, "devices");
-                    var devices = await Task.Run(() => _adbClient.GetDevices());
-                    Speakers.Clear();
-                    devices.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-                    foreach (var item in devices)
-                    {
-                        if (item.State != SharpAdbClient.DeviceState.Online) continue;
-                        var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Serial);
-                        if (connectedSpeaker != null)
-                        {
-                            Speakers.Add(connectedSpeaker);
-                        }
-                        else
-                        {
-                            var marketingName = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.config.marketing_name", item);
-                            if (string.IsNullOrWhiteSpace(marketingName))
-                            {
-                                var manufacturer = await Utils.RunAdbShellCommandAsync(_adbClient, "getprop ro.product.manufacturer", item);
-                                marketingName = $"{manufacturer.Trim()} {item.Model}";
-                            }
-                            var savedSpeaker = _settings.AdbDevices.FirstOrDefault(m => m.Id == item.Serial);
-                            var speaker = new Speaker(_dispatcher, item.Serial, marketingName.Trim(), savedSpeaker?.Channel ?? AudioChannel.None);
-                            speaker.Remove += OnRemoveSpeaker;
-                            speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                            Speakers.Add(speaker);
-                        }
-                    }
-                    AdbLoading = false;
+                    SetDiscoveryStatus("discoveryLan");
+                    UpdateSpeakerList();
+                    return;
                 }
+                string adbPath = await Task.Run(() => Utils.FindAdbPath());
+                if (_shutdown) return;
+                if (string.IsNullOrWhiteSpace(adbPath))
+                {
+                    _adbDevices.Clear();
+                    SetDiscoveryStatus(SelectedPath == ConnectionPath.Lan ? "discoveryLan" : "discoveryNoAdb");
+                    UpdateSpeakerList();
+                    return;
+                }
+                AdbLoading = true;
+                var devices = await AdbDeviceDiscovery.ScanAsync(adbPath, Utils.AdbServerPort);
+                if (_shutdown) return;
+                _adbDevices = devices;
+                if (SelectedPath == ConnectionPath.Lan)
+                    SetDiscoveryStatus("discoveryLan");
                 else
                 {
-                    Speakers.Clear();
-                    HashSet<string> addresses = new HashSet<string>();
-                    foreach (var item in _settings.IPDevices)
-                    {
-                        if (addresses.Contains(item.Id)) continue;
-                        addresses.Add(item.Id);
-                        var connectedSpeaker = connectedSpeakers.FirstOrDefault(m => m.Id == item.Id);
-                        if (connectedSpeaker != null)
-                        {
-                            Speakers.Add(connectedSpeaker);
-                        }
-                        else
-                        {
-                            var speaker = new Speaker(_dispatcher, item.Id, item.Channel);
-                            speaker.Remove += OnRemoveSpeaker;
-                            speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                            Speakers.Add(speaker);
-                        }
-                    }
+                    var current = devices.Where(x => AdbDeviceDiscovery.MatchesPath(x, SelectedPath)).ToList();
+                    int online = current.Count(x => x.State == "device");
+                    int unauthorized = current.Count(x => x.State == "unauthorized" || x.State == "no");
+                    SetDiscoveryStatus(unauthorized > 0 ? "discoveryUnauthorized" : "discoverySummary", online, unauthorized);
                 }
-                foreach (var speaker in connectedSpeakers)
-                {
-                    if (!Speakers.Any(m => m.Id == speaker.Id))
-                    {
-                        speaker.Dispose();
-                    }
-                }
+                UpdateSpeakerList();
             }
             catch (Exception ex)
             {
-                try
+                if (!_shutdown)
                 {
-                    string logDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioShare", "logs");
-                    Directory.CreateDirectory(logDirectory);
-                    File.AppendAllText(Path.Combine(logDirectory, "usb-refresh.log"), $"{DateTime.Now:O} {ex}{Environment.NewLine}");
+                    Logger.Error("ADB device refresh: " + ex.Message);
+                    SetDiscoveryStatus(SelectedPath == ConnectionPath.Lan ? "discoveryLan" : "discoveryError");
                 }
-                catch (Exception) { }
-                MessageBox.Show("USB 刷新失败，请检查连接后重试。\n" + ex.Message, "音频同享");
             }
             finally
             {
-                AdbLoading = false;
                 _refreshingSpeakers = false;
+                AdbLoading = false;
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        private Speaker NewSpeaker(string id, string label, AudioChannel channel)
+        {
+            var speaker = label == null ? new Speaker(_dispatcher, id, channel)
+                : new Speaker(_dispatcher, id, label, channel);
+            speaker.PreferLegacyProtocol = PreferLegacyProtocol;
+            speaker.Remove += OnRemoveSpeaker;
+            speaker.ConnectStatusChanged += OnConnectStatusChanged;
+            return speaker;
+        }
+
+        private void UpdateSpeakerList()
+        {
+            // Preserve selection, text edits and existing streams while polling.
+            var existing = Speakers.ToList();
+            var desired = new List<Speaker>();
+            var adb = AdbDeviceDiscovery.OrderedOnline(_adbDevices, SelectedPath);
+            foreach (var item in adb)
+            {
+                var speaker = existing.FirstOrDefault(x => x.IsAdbTransport && x.Id == item.Serial);
+                if (speaker == null)
+                {
+                    var saved = _settings.AdbDevices.FirstOrDefault(x => x.Id == item.Serial);
+                    speaker = NewSpeaker(item.Serial, Text(item.Serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
+                        ? "pathEmulator" : item.Wireless ? "pathWireless" : "pathUsb") + " · " + item.Label,
+                        saved?.Channel ?? AudioChannel.None);
+                }
+                desired.Add(speaker);
+            }
+
+            if (IncludesLan)
+            {
+                var addresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in _settings.IPDevices.Take(MaxLanDevices))
+                {
+                    if (string.IsNullOrWhiteSpace(item.Id) || !addresses.Add(item.Id)) continue;
+                    desired.Add(existing.FirstOrDefault(x => !x.IsAdbTransport &&
+                        string.Equals(x.Id, item.Id, StringComparison.OrdinalIgnoreCase))
+                        ?? NewSpeaker(item.Id, null, item.Channel));
+                }
+            }
+
+            // A failed/offline discovery does not tear down a healthy active socket.
+            desired.AddRange(existing.Where(x => (x.Connected || x.Connecting) && !desired.Contains(x)));
+            foreach (var speaker in existing.Where(x => !desired.Contains(x)))
+            {
+                Speakers.Remove(speaker);
+                speaker.Remove -= OnRemoveSpeaker;
+                speaker.ConnectStatusChanged -= OnConnectStatusChanged;
+                speaker.Dispose();
+            }
+            for (int i = 0; i < desired.Count; i++)
+            {
+                int current = Speakers.IndexOf(desired[i]);
+                if (current < 0) Speakers.Insert(i, desired[i]);
+                else if (current != i) Speakers.Move(current, i);
+            }
+        }
+
+        public async Task ConnectPreferredAsync(bool allowUnconfigured = true)
+        {
+            if (_shutdown || !AudioEnabled || _refreshingSpeakers || !AutoConnectVisible) return;
+            _autoConnecting = true;
+            _cancelAuto = false;
+            OnPropertyChanged(nameof(AutoConnectCaption));
+            OnPropertyChanged(nameof(AudioEnabled));
+            OnPropertyChanged(nameof(CanConnectManually));
+            CommandManager.InvalidateRequerySuggested();
+            try
+            {
+                // The device list is ranked USB, paired wireless ADB, then direct LAN.
+                var candidates = Speakers.Where(x => x.Id != NewLanAddress &&
+                    (allowUnconfigured || x.ChannelSelected.Key != AudioChannel.None)).ToList();
+                // Cap each route, not the entire list, so a succession of bad USB entries can't mask LAN fallback.
+                var preferred = candidates.GroupBy(speaker => !speaker.IsAdbTransport ? 2 :
+                    _adbDevices.Any(device => device.Serial == speaker.Id && device.Wireless) ? 1 : 0)
+                    .OrderBy(group => group.Key).SelectMany(group => group.Take(2)).ToList();
+                foreach (var speaker in preferred)
+                {
+                    if (_shutdown || _cancelAuto) break;
+                    _autoSpeaker = speaker;
+                    if (speaker.ChannelSelected.Key == AudioChannel.None)
+                        speaker.ChannelSelected = speaker.Channels.First(x => x.Key == AudioChannel.Stereo);
+                    SetDiscoveryStatus("discoveryConnecting", speaker.Display);
+                    await speaker.Connect();
+                    await _dispatcher.InvokeAsync(() => { });
+                    if (!_cancelAuto && speaker.Connected)
+                    {
+                        SetDiscoveryStatus("discoverySelected", speaker.Display);
+                        return;
+                    }
+                }
+                SetDiscoveryStatus(_cancelAuto ? "discoveryCancelled" : "discoveryNoConnection");
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Auto connect: " + ex.Message);
+                SetDiscoveryStatus("discoveryNoConnection");
+            }
+            finally
+            {
+                _autoSpeaker = null;
+                _autoConnecting = false;
+                OnPropertyChanged(nameof(AutoConnectCaption));
+                OnPropertyChanged(nameof(AudioEnabled));
+                OnPropertyChanged(nameof(CanConnectManually));
+                CommandManager.InvalidateRequerySuggested();
             }
         }
 
         private void AddIPSpeaker(object sender)
         {
-            if (IsUSB) return;
-            for (int i = 2; i < 255; i++)
-            {
-                string id = $"192.168.1.{i}:8088";
-                if (!_settings.IPDevices.Any(m => m.Id == id))
-                {
-                    _settings.IPDevices.Add(new Settings.Device(id, AudioChannel.None));
-                    var speaker = new Speaker(_dispatcher, id, AudioChannel.None);
-                    speaker.Remove += OnRemoveSpeaker;
-                    speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                    Speakers.Add(speaker);
-                    return;
-                }
-            }
-            AddIPSpeakerVisible = false;
+            if (!IncludesLan) return;
+            ResetSpeakerSetting();
+            if (_settings.IPDevices.Count >= MaxLanDevices) return;
+            // Insert an editable address without assuming a specific home subnet.
+            string id = NewLanAddress;
+            if (_settings.IPDevices.Any(m => m.Id == id)) return;
+            var speaker = NewSpeaker(id, null, AudioChannel.None);
+            _settings.IPDevices.Add(new Settings.Device(id, AudioChannel.None));
+            Speakers.Add(speaker);
         }
 
-        private void AddIPSpeaker(string ip, int port)
+        private void AddIPSpeaker(IPAddress ip, int port)
         {
-            string id = $"{ip}:{port}";
-            if (!_settings.IPDevices.Any(m => m.Id == id))
-            {
-                _settings.IPDevices.Add(new Settings.Device(id, AudioChannel.None));
-                if (!IsUSB)
-                {
-                    var speaker = new Speaker(_dispatcher, id, AudioChannel.None);
-                    speaker.Remove += OnRemoveSpeaker;
-                    speaker.ConnectStatusChanged += OnConnectStatusChanged;
-                    Speakers.Add(speaker);
-                }
-                _settings.Save();
-                return;
-            }
+            string id = ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ip}]:{port}" : $"{ip}:{port}";
+            if (_settings.IPDevices.Any(m => m.Id == id) || _settings.IPDevices.Count >= MaxLanDevices) return;
+            _settings.IPDevices.Add(new Settings.Device(id, AudioChannel.None));
+            if (IncludesLan && !Speakers.Any(x => !x.IsAdbTransport && x.Id == id))
+                Speakers.Add(NewSpeaker(id, null, AudioChannel.None));
+            CommandManager.InvalidateRequerySuggested();
         }
 
         private void RefreshSpeakers(object sender)
@@ -445,22 +573,36 @@ namespace AudioShare
 
         public void ResetSpeakerSetting()
         {
-            if (IsUSB)
+            if (IncludesLan && Speakers.Any(speaker => !speaker.IsAdbTransport))
             {
-                _settings.AdbDevices.Clear();
-                foreach (var speaker in Speakers)
-                {
+                _settings.IPDevices = Speakers.Where(x => !x.IsAdbTransport && !string.IsNullOrWhiteSpace(x.Id))
+                    .GroupBy(x => x.Id, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => new Settings.Device(g.Key, g.First().ChannelSelected.Key)).ToList();
+            }
+            foreach (var speaker in Speakers.Where(x => x.IsAdbTransport))
+            {
+                var saved = _settings.AdbDevices.FirstOrDefault(x => x.Id == speaker.Id);
+                if (saved == null)
                     _settings.AdbDevices.Add(new Settings.Device(speaker.Id, speaker.ChannelSelected.Key));
-                }
+                else
+                    saved.Channel = speaker.ChannelSelected.Key;
             }
-            else
-            {
-                _settings.IPDevices.Clear();
-                foreach (var speaker in Speakers)
-                {
-                    _settings.IPDevices.Add(new Settings.Device(speaker.Id, speaker.ChannelSelected.Key));
-                }
-            }
+        }
+
+        public void Shutdown()
+        {
+            _shutdown = true;
+            _deviceTimer.Stop();
+            _heartBeatTimer.Stop();
+            _udpListener?.Close();
+            _setConnectStatusCancel?.Cancel();
+            _setConnectStatusCancel?.Dispose();
+            AudioManager.OnVolumeNotification -= OnVolumeChanged;
+            ToastNotificationManagerCompat.OnActivated -= OnToastActivated;
+            foreach (var speaker in Speakers) speaker.Dispose();
+            AudioManager.SetDevice(null, _settings.SampleRate);
+            foreach (var device in _audioDevices) device.Dispose();
+            _audioDevices.Clear();
         }
 
         private void RefreshAudios(object sender)
@@ -468,18 +610,20 @@ namespace AudioShare
             Stop();
             AudioManager.StopCapture();
             AudioManager.SetDevice(null, _settings.SampleRate);
-            MMDeviceEnumerator enumerator = new MMDeviceEnumerator();
+            foreach (var old in _audioDevices) old.Dispose();
             _audioDevices.Clear();
             AudioDevices.Clear();
-            MMDeviceCollection devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-            MMDevice mDevice = null;
-            foreach (var device in devices)
+            using (var enumerator = new MMDeviceEnumerator())
             {
-                _audioDevices.Add(device);
-                AudioDevices.Add(new NamePair(device.ID, device.FriendlyName));
-                if (_settings.AudioId == device.ID) mDevice = device;
+                var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+                foreach (var device in devices)
+                {
+                    _audioDevices.Add(device);
+                    AudioDevices.Add(new NamePair(device.ID, device.FriendlyName));
+                }
             }
-            if (mDevice == null) mDevice = devices.FirstOrDefault();
+            var mDevice = _audioDevices.FirstOrDefault(device => device.ID == _settings.AudioId)
+                ?? _audioDevices.FirstOrDefault();
             AudioSelected = new NamePair(mDevice?.ID, mDevice?.FriendlyName);
         }
 
@@ -511,40 +655,55 @@ namespace AudioShare
 
         private bool CanRefreshAudios(object sender)
         {
-            return true;
+            return AudioEnabled;
         }
 
         private bool CanRefreshSpeakers(object sender)
         {
-            return !_refreshingSpeakers;
+            return !_refreshingSpeakers && !_autoConnecting;
         }
 
         private bool CanAddIPSpeaker(object sender)
         {
-            return IsIP;
+            return IncludesLan && _settings.IPDevices.Count < MaxLanDevices;
         }
 
         private void OnRemoveSpeaker(object sender, Speaker speaker)
         {
-            speaker?.Dispose();
+            if (speaker == null) return;
+            _settings.IPDevices.RemoveAll(x => x.Id == speaker.Id);
+            speaker.Remove -= OnRemoveSpeaker;
+            speaker.ConnectStatusChanged -= OnConnectStatusChanged;
+            speaker.Dispose();
             Speakers.Remove(speaker);
             ResetSpeakerSetting();
-            _settings.Save();
+            SaveSettings();
         }
 
-        private static CancellationTokenSource SetConnectStatusCancel = null;
+        private void SaveSettings()
+        {
+            try { _settings.Save(); }
+            catch (Exception ex) { Logger.Error("Save settings: " + ex.Message); }
+        }
+
+        private CancellationTokenSource _setConnectStatusCancel;
         private async void OnConnectStatusChanged(object sender, ConnectStatus status)
         {
+            if (_shutdown) return;
+            ConnectedCount = Speakers.Count(m => m.Connected);
+            ConnectingCount = Speakers.Count(m => m.Connecting);
+            CommandManager.InvalidateRequerySuggested();
             if (status == ConnectStatus.Connecting) return;
             if (status == ConnectStatus.Connected && sender is Speaker connectedSpeaker)
             {
                 connectedSpeaker.SetVolume(Volume);
             }
-            SetConnectStatusCancel?.Cancel();
-            SetConnectStatusCancel = new CancellationTokenSource();
-            CancellationToken token = SetConnectStatusCancel.Token;
+            _setConnectStatusCancel?.Cancel();
+            _setConnectStatusCancel?.Dispose();
+            _setConnectStatusCancel = new CancellationTokenSource();
+            CancellationToken token = _setConnectStatusCancel.Token;
             await Task.Delay(200);
-            if (token.IsCancellationRequested) return;
+            if (_shutdown || token.IsCancellationRequested) return;
             Logger.Info("connect status changed start");
             if (status == ConnectStatus.Connected)
             {
@@ -554,13 +713,8 @@ namespace AudioShare
                     if (speaker.Connected) speaker.SyncTime();
                 }
                 ResetSpeakerSetting();
-                _settings.Save();
+                SaveSettings();
             }
-            if (status != ConnectStatus.Connecting)
-            {
-                ConnectedCount = Speakers.Where(m => m.Connected).Count();
-            }
-            ConnectingCount = Speakers.Where(m => m.Connecting).Count();
             Logger.Info("connect status changed end");
         }
 

@@ -1,0 +1,11 @@
+<resources>
+    <color name="receiver_idle">#283444</color>
+    <color name="receiver_active">#14613D</color>
+    <color name="receiver_panel_stroke">#D7DFE8</color>
+    <style name="Widget.AudioShare.Panel" parent="Widget.MaterialComponents.CardView">
+        <item name="cardCornerRadius">16dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">@color/receiver_panel_stroke</item>
+    </style>
+</resources>

@@ -22,7 +22,10 @@ namespace AudioShare
         public List<Device> IPDevices { get; set; } = new List<Device>();
         public int SampleRate { get; set; } = 48000;
         public int Volume { get; set; } = 50;
+        // Retain the old value in JSON while allowing old installations to default to Auto.
         public bool IsUSB { get; set; } = true;
+        public ConnectionPath ConnectionPath { get; set; } = AudioShare.ConnectionPath.Auto;
+        public bool PreferLegacyProtocol { get; set; }
         public bool VolumeFollowSystem { get; set; } = true;
         public bool Acrylic { get; set; } = true;
 

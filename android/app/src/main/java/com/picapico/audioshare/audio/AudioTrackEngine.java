@@ -5,6 +5,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -74,7 +75,22 @@ public class AudioTrackEngine implements AudioOutputEngine {
     @Override
     public int write(@NonNull byte[] buffer, int offset, int size) {
         if (audioTrack == null) return AudioTrack.ERROR_INVALID_OPERATION;
-        return audioTrack.write(buffer, offset, size);
+        if (!lowLatencyMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return audioTrack.write(buffer, offset, size);
+        }
+        long deadline = SystemClock.elapsedRealtime() + 250;
+        do {
+            int count = audioTrack.write(buffer, offset, size, AudioTrack.WRITE_NON_BLOCKING);
+            if (count != 0) return count;
+            try {
+                Thread.sleep(2); // A nonblocking HAL write may need the next hardware burst.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return AudioTrack.ERROR_INVALID_OPERATION;
+            }
+        } while (SystemClock.elapsedRealtime() < deadline);
+        Log.w(TAG, "AudioTrack stopped accepting realtime PCM");
+        return AudioTrack.ERROR_INVALID_OPERATION;
     }
 
     @Override

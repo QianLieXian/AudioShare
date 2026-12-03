@@ -113,15 +113,25 @@ namespace AudioShare
                 return Array.Empty<byte>();
             }
 
-            int sourceChannels = Math.Max(1, format.Channels);
+            int sourceChannels = format.Channels;
+            if (sourceChannels < 1 || sourceChannels > 8) return Array.Empty<byte>();
             var sourceRoles = ChannelRoleHelper.EnsureLength(frame.ChannelRoles, sourceChannels);
             int targetChannels = preset.Roles.Length;
             if (targetChannels == 0) return Array.Empty<byte>();
             int frameStride = sourceChannels * bytesPerSample;
-            int totalFrames = frame.BytesRecorded / frameStride;
+            int totalFrames = Math.Min(frame.BytesRecorded, frame.Buffer.Length) / frameStride;
             if (totalFrames <= 0) return Array.Empty<byte>();
 
             byte[] output = new byte[totalFrames * targetChannels * bytesPerSample];
+            // The overwhelmingly common stereo -> stereo pass-through needs no mix
+            // matrix or per-sample work, but still copies the reused WASAPI buffer.
+            if (sourceChannels == 2 && targetChannels == 2
+                    && sourceRoles[0] == ChannelRole.FrontLeft && sourceRoles[1] == ChannelRole.FrontRight
+                    && preset.Roles[0] == ChannelRole.FrontLeft && preset.Roles[1] == ChannelRole.FrontRight)
+            {
+                Buffer.BlockCopy(frame.Buffer, 0, output, 0, output.Length);
+                return output;
+            }
             short[] sampleValues = new short[sourceChannels];
 
             for (int frameIndex = 0; frameIndex < totalFrames; frameIndex++)

@@ -1,6 +1,7 @@
 package com.picapico.audioshare;
 
 import com.picapico.audioshare.audio.AudioOutputEngine;
+import com.picapico.audioshare.audio.PcmPacketQueue;
 import com.picapico.audioshare.audio.PcmStream;
 import org.junit.Test;
 import java.io.ByteArrayInputStream;
@@ -92,6 +93,74 @@ public class PcmStreamTest {
                 fail("accepted failed write");
             } catch (IOException expected) { }
         }
+    }
+
+    @Test public void v2FramesAreBoundedByTimeAndPcmAlignment() throws Exception {
+        assertEquals(5, PcmStream.V2_COMMAND);
+        assertEquals(0xa2, PcmStream.V2_READY);
+        int maximum = PcmStream.v2MaximumBytes(48000, 4);
+        assertEquals(3840, maximum);
+        assertEquals(3840, PcmStream.readFrameLength(new ByteArrayInputStream(le(3840)), 4, maximum));
+        for (int invalid : new int[]{-4, 3, maximum + 4, PcmStream.MAX_PACKET_BYTES}) {
+            try {
+                PcmStream.readFrameLength(new ByteArrayInputStream(le(invalid)), 4, maximum);
+                fail("accepted over-limit or misaligned realtime packet");
+            } catch (IOException expected) { }
+        }
+        assertEquals(0, PcmStream.readFrameLength(new ByteArrayInputStream(le(0)), 4, maximum));
+    }
+
+    @Test public void realtimeQueueDropsOldestAndCopiesFromReusableReadBuffer() throws Exception {
+        PcmPacketQueue queue = new PcmPacketQueue(2, 4, 60_000);
+        byte[] input = {1, 0, 0, 0};
+        queue.offer(input, 4, System.nanoTime());
+        input[0] = 2; queue.offer(input, 4, System.nanoTime());
+        input[0] = 3; queue.offer(input, 4, System.nanoTime());
+        input[0] = 4;
+        byte[] out = new byte[4];
+        assertEquals(4, queue.take(out));
+        assertEquals(2, out[0]);
+        assertEquals(4, queue.take(out));
+        assertEquals(3, out[0]);
+        assertEquals(1, queue.getDropped());
+    }
+
+    @Test public void realtimeQueueAlsoBoundsTotalSampleBytes() throws Exception {
+        PcmPacketQueue queue = new PcmPacketQueue(5, 8, 60_000, 10);
+        queue.offer(new byte[]{1, 0, 0, 0, 0, 0}, 6, System.nanoTime());
+        queue.offer(new byte[]{2, 0, 0, 0, 0, 0}, 6, System.nanoTime());
+        byte[] out = new byte[8];
+        assertEquals(6, queue.take(out));
+        assertEquals(2, out[0]);
+        assertEquals(1, queue.getDropped());
+    }
+
+    @Test public void realtimeQueueIgnoresExpiredFramesAndClosesWithError() throws Exception {
+        PcmPacketQueue queue = new PcmPacketQueue(3, 4, 500);
+        long now = System.nanoTime();
+        queue.offer(new byte[]{7, 0, 0, 0}, 4, now - 1_000_000_000);
+        queue.offer(new byte[]{9, 0, 0, 0}, 4, now);
+        byte[] out = new byte[4];
+        assertEquals(4, queue.take(out));
+        assertEquals(9, out[0]);
+        assertEquals(1, queue.getDropped());
+        IOException failure = new IOException("broken");
+        queue.close(failure);
+        try {
+            queue.take(out);
+            fail("expected reader error");
+        } catch (IOException visible) {
+            assertSame(failure, visible);
+        }
+    }
+
+    @Test public void surroundFallbackKeepsStereoOrderAndClampsInPlace() {
+        final int mask = 0xfc;
+        byte[] frames = {8, 0, (byte) 0xf8, (byte) 0xff, 0, 0, 0, 0, 0, 0, 0, 0,
+                (byte) 0xff, 0x7f, 0, (byte) 0x80, 0, 0, 0, 0, (byte) 0xff, 0x7f, 0, (byte) 0x80};
+        assertEquals(8, PcmStream.downmixToStereo(frames, frames.length, mask));
+        assertArrayEquals(new byte[]{8, 0, (byte) 0xf8, (byte) 0xff,
+                (byte) 0xff, 0x7f, 0, (byte) 0x80}, java.util.Arrays.copyOf(frames, 8));
     }
 
     @Test public void peakDistinguishesSilenceAndSignedPcm() {

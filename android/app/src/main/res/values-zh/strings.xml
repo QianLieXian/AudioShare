@@ -2,14 +2,33 @@
 <resources>
     <string name="app_name">音频同享</string>
     <string name="title">音频同享</string>
-    <string name="connected">已连接</string>
-    <string name="unconnected">未连接</string>
+    <string name="connected">正在接收音频</string>
+    <string name="unconnected">等待电脑连接</string>
     <string name="musiche">音乐和</string>
-    <string name="musiche_closed">音乐和已关闭</string>
+    <string name="musiche_closed">网页控制已关闭</string>
     <string name="effective_after_restart">重启后生效</string>
-    <string name="audio_api_label">输出 API：</string>
+    <string name="audio_api_label">音频输出</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
     <string name="audio_api_aaudio">AudioTrack（低延迟）</string>
     <string name="audio_api_reconnect">输出 API 将在重新连接后生效。</string>
+    <string name="receiver_status">接收状态</string>
+    <string name="receiver_starting">正在启动接收器…</string>
+    <string name="receiver_unavailable">接收器暂不可用</string>
+    <string name="connect_hint">请在电脑端选择 ADB 或局域网连接方式。</string>
+    <string name="lan_addresses">局域网地址</string>
+    <string name="no_lan_address">没有局域网地址，仍可尝试 ADB 连接。</string>
+    <string name="copy_lan_addresses">复制地址</string>
+    <string name="lan_addresses_copied">已复制地址</string>
+    <string name="app_version">v%1$s · Android API %2$d</string>
+    <string name="audio_output_hint">优先选 AudioTrack 保证兼容性。其他输出方式取决于设备支持，修改后请重新连接。</string>
+    <string name="web_control">网页音乐控制</string>
+    <string name="web_control_starting">正在查找网页地址…</string>
+    <string name="web_control_error">无法更改网页控制状态</string>
+    <string name="no_browser">没有可打开此地址的浏览器</string>
+    <string name="transport_lan_legacy">局域网 · 兼容协议</string>
+    <string name="transport_adb_legacy">ADB · 兼容协议</string>
+    <string name="transport_lan_v2">局域网 · 协议 v2</string>
+    <string name="transport_adb_v2">ADB · 协议 v2</string>
+    <string name="transport_unknown">音频流已连接</string>
 </resources>

@@ -12,7 +12,20 @@ namespace AudioShare
         public static event EventHandler Stoped;
         public static event EventHandler<int> OnVolumeNotification;
 
-        private static WasapiLoopbackCapture _capture;
+        private static WasapiCapture _capture;
+        private const int LowLatencyCaptureMs = 20;
+
+        // NAudio's convenience WasapiLoopbackCapture always requests 100 ms and
+        // polls that buffer. Explicit short polling also works on pre-1703 Windows,
+        // whose loopback clients cannot rely on render event callbacks.
+        private sealed class CompactLoopbackCapture : WasapiCapture
+        {
+            internal CompactLoopbackCapture(MMDevice device, int milliseconds)
+                : base(device, false, milliseconds) { }
+
+            protected override AudioClientStreamFlags GetAudioClientStreamFlags()
+                => AudioClientStreamFlags.Loopback | base.GetAudioClientStreamFlags();
+        }
         private static MMDevice _device;
         private static int _sampleRate;
         private static WaveFormat _currentFormat;
@@ -30,8 +43,10 @@ namespace AudioShare
             if (_capture != null)
             {
                 _capture.DataAvailable -= SendAudioData;
+                _capture.RecordingStopped -= RecordingStopped;
             }
             _capture?.Dispose();
+            _capture = null;
             Stoped?.Invoke(null, null);
             if (_device != null)
             {
@@ -52,33 +67,73 @@ namespace AudioShare
                 return;
             }
             int channelCount = GetChannelCount(device);
-            _capture = new WasapiLoopbackCapture(device);
-            _capture.WaveFormat = new WaveFormat(sampleRate, 16, channelCount);
+            _capture = CreateCapture(device, sampleRate, channelCount, LowLatencyCaptureMs);
             _currentFormat = _capture.WaveFormat;
             _sourceRoles = ChannelRoleHelper.GetDefaultRoles(channelCount);
-            _capture.DataAvailable += SendAudioData;
-            if (AudioAvailable != null)
-            {
-                StartCapture();
-            }
             _device.AudioEndpointVolume.OnVolumeNotification += OnVolumeChange;
             Logger.Info("set device end");
         }
 
-        public static void StartCapture()
+        private static WasapiCapture CreateCapture(MMDevice device, int sampleRate, int channels, int bufferMs)
         {
-            if (_capture == null) return;
+            var capture = new CompactLoopbackCapture(device, bufferMs);
+            capture.WaveFormat = new WaveFormat(sampleRate, 16, channels);
+            capture.DataAvailable += SendAudioData;
+            capture.RecordingStopped += RecordingStopped;
+            return capture;
+        }
+
+        public static bool StartCapture()
+        {
+            if (_capture == null) return false;
+            if (_capture.CaptureState != CaptureState.Stopped) return true;
             try
             {
-                if (_capture.CaptureState == CaptureState.Stopped)
+                _capture.StartRecording();
+                return true;
+            }
+            catch (Exception shortBufferError)
+            {
+                Logger.Info("Low-latency WASAPI init failed; retrying standard buffer: " + shortBufferError.Message);
+                var failed = _capture;
+                failed.DataAvailable -= SendAudioData;
+                failed.RecordingStopped -= RecordingStopped;
+                try { failed.Dispose(); }
+                catch (Exception e) { Logger.Debug("WASAPI cleanup failed: " + e.Message); }
+                _capture = null;
+                try
                 {
+                    _capture = CreateCapture(_device, _sampleRate, _currentFormat.Channels, 100);
                     _capture.StartRecording();
+                    return true;
+                }
+                catch (Exception retryError)
+                {
+                    Logger.Error("WASAPI fallback failed: " + retryError.Message);
+                    try { _capture?.Dispose(); } catch (Exception ignored) { Logger.Debug(ignored.Message); }
+                    _capture = null;
+                    return false;
                 }
             }
-            catch (Exception)
-            {
+        }
 
+        private static void RecordingStopped(object sender, StoppedEventArgs args)
+        {
+            if (!ReferenceEquals(sender, _capture)) return;
+            if (args.Exception != null)
+            {
+                Logger.Error("WASAPI capture stopped unexpectedly: " + args.Exception.Message);
+                Stoped?.Invoke(null, EventArgs.Empty);
             }
+            else if (AudioAvailable != null && !StartCapture())
+            {
+                Stoped?.Invoke(null, EventArgs.Empty);
+            }
+        }
+
+        internal static void StopCaptureIfIdle()
+        {
+            if (AudioAvailable == null) StopCapture();
         }
 
         public static void StopCapture()
@@ -121,13 +176,13 @@ namespace AudioShare
 
         private static void SendAudioData(object sender, WaveInEventArgs e)
         {
-            if (e.BytesRecorded <= 0) return;
-            Logger.Debug("set audio data start");
-            var format = _currentFormat ?? _capture?.WaveFormat;
+            if (e.BytesRecorded <= 0 || !ReferenceEquals(sender, _capture)) return;
+            var format = _currentFormat;
             if (format == null) return;
-            var channelRoles = ChannelRoleHelper.EnsureLength(_sourceRoles, format?.Channels ?? 2);
-            AudioAvailable?.Invoke(null, new AudioFrameEventArgs(e.Buffer, e.BytesRecorded, format, channelRoles));
-            Logger.Debug("set audio data end");
+            var handlers = AudioAvailable;
+            if (handlers == null) return;
+            var channelRoles = ChannelRoleHelper.EnsureLength(_sourceRoles, format.Channels);
+            handlers(null, new AudioFrameEventArgs(e.Buffer, e.BytesRecorded, format, channelRoles));
         }
     }
 }
