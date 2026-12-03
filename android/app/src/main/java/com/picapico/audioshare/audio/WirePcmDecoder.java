@@ -13,6 +13,7 @@ public final class WirePcmDecoder implements AutoCloseable {
     private final byte[] encoded;
     private final Inflater inflater;
     private final byte[] overflow = new byte[1];
+    private final byte[] header = new byte[4];
 
     public WirePcmDecoder(PcmStream.Mode mode, int frameSize, int maximum) {
         if (mode == null || mode == PcmStream.Mode.LEGACY || frameSize < 2
@@ -33,7 +34,7 @@ public final class WirePcmDecoder implements AutoCloseable {
 
     public int read(DataInputStream input, byte[] pcm) throws IOException {
         if (pcm.length < maximum) throw new IllegalArgumentException("PCM decoder buffer is too small");
-        int marker = PcmStream.readInt(input);
+        int marker = readInt(input);
         if (marker == 0) return 0;
         switch (mode) {
             case REALTIME:
@@ -49,7 +50,7 @@ public final class WirePcmDecoder implements AutoCloseable {
                     return length;
                 }
                 if (marker <= 4 || marker > maximum) throw new IOException("Invalid Deflate payload length");
-                int length = PcmStream.readInt(input);
+                int length = readInt(input);
                 validateRaw(length);
                 int compressed = marker - 4;
                 input.readFully(encoded, 0, compressed);
@@ -68,6 +69,13 @@ public final class WirePcmDecoder implements AutoCloseable {
                 return decodedLength;
             default: throw new IOException("Invalid realtime PCM mode");
         }
+    }
+
+    private int readInt(DataInputStream input) throws IOException {
+        // A bulk 4-byte read avoids 4 independent reads on TCP/ADB sockets.
+        input.readFully(header);
+        return (header[0] & 0xff) | ((header[1] & 0xff) << 8)
+                | ((header[2] & 0xff) << 16) | (header[3] << 24);
     }
 
     private void validateRaw(int length) throws IOException {

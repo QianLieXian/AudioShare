@@ -3,8 +3,8 @@
 #include <SLES/OpenSLES_Android.h>
 #include <android/log.h>
 #include <cstdint>
-#include <vector>
-#include <deque>
+#include "pcm_slots.h"
+#include <cstdio>
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
@@ -38,8 +38,17 @@ SLuint32 ConvertChannelMask(int androidMask, int channelCount) {
 
 class OpenSLPlayer {
 public:
-    bool init(int sampleRate, int channelCount, int channelMask) {
+    bool init(int sampleRate, int channelCount, int channelMask, bool lowLatency) {
         release();
+        if (!slots.configure(sampleRate, channelCount, lowLatency)) return false;
+        preferLowLatency = lowLatency;
+        frameBytes = static_cast<size_t>(channelCount) * 2;
+        acceptedFrames = 0;
+        lowLatencyConfigAccepted = false;
+        emptyEvents = 0;
+        stalledWrites = 0;
+        peakFrames = 0;
+        startedOnce = false;
         SLresult result = slCreateEngine(&engineObject, 0, nullptr, 0, nullptr, nullptr);
         if (result != SL_RESULT_SUCCESS) {
             LOGE("Create engine failed: %d", result);
@@ -71,7 +80,7 @@ public:
         }
 
         SLDataLocator_AndroidSimpleBufferQueue locatorBufferQueue = {
-                SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 4
+                SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, static_cast<SLuint32>(slots.capacity())
         };
         SLuint32 slChannelMask = ConvertChannelMask(channelMask, channelCount);
         SLDataFormat_PCM formatPcm = {
@@ -87,8 +96,8 @@ public:
         SLDataLocator_OutputMix locatorOutputMix = {SL_DATALOCATOR_OUTPUTMIX, outputMixObject};
         SLDataSink audioSink = { &locatorOutputMix, nullptr };
 
-        const SLInterfaceID interfaceIds[2] = {SL_IID_BUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION};
-        const SLboolean interfaceRequired[2] = {SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE};
+        const SLInterfaceID interfaceIds[2] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION};
+        const SLboolean interfaceRequired[2] = {SL_BOOLEAN_TRUE, SL_BOOLEAN_FALSE};
         result = (*engineInterface)->CreateAudioPlayer(engineInterface,
                                                        &playerObject,
                                                        &audioSource,
@@ -105,6 +114,13 @@ public:
         if ((*playerObject)->GetInterface(playerObject, SL_IID_ANDROIDCONFIGURATION, &configItf) == SL_RESULT_SUCCESS) {
             const SLint32 streamType = SL_ANDROID_STREAM_MEDIA;
             (*configItf)->SetConfiguration(configItf, SL_ANDROID_KEY_STREAM_TYPE, &streamType, sizeof(streamType));
+#ifdef SL_ANDROID_KEY_PERFORMANCE_MODE
+            if (preferLowLatency) {
+                const SLuint32 performance = SL_ANDROID_PERFORMANCE_LATENCY;
+                lowLatencyConfigAccepted = (*configItf)->SetConfiguration(configItf,
+                        SL_ANDROID_KEY_PERFORMANCE_MODE, &performance, sizeof(performance)) == SL_RESULT_SUCCESS;
+            }
+#endif
         }
         result = (*playerObject)->Realize(playerObject, SL_BOOLEAN_FALSE);
         if (result != SL_RESULT_SUCCESS) {
@@ -118,7 +134,7 @@ public:
             release();
             return false;
         }
-        result = (*playerObject)->GetInterface(playerObject, SL_IID_BUFFERQUEUE, &bufferQueueInterface);
+        result = (*playerObject)->GetInterface(playerObject, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &bufferQueueInterface);
         if (result != SL_RESULT_SUCCESS) {
             LOGE("Get buffer queue interface failed: %d", result);
             release();
@@ -131,48 +147,96 @@ public:
             return false;
         }
         initialized = true;
-        LOGI("Prepared PCM: rate=%d channels=%d mask=%u", sampleRate, channelCount, slChannelMask);
+        LOGI("Prepared PCM: rate=%d channels=%d mask=%u slots=%zu slotFrames=%zu",
+             sampleRate, channelCount, slChannelMask, slots.capacity(), slots.slotFrames());
         return true;
     }
 
     bool start() {
-        if (!initialized) return false;
+        if (!initialized || startedOnce) return false;
         SLresult result = (*playInterface)->SetPlayState(playInterface, SL_PLAYSTATE_PLAYING);
-        if (result != SL_RESULT_SUCCESS) LOGE("Start player failed: %d", result);
-        return result == SL_RESULT_SUCCESS;
+        if (result != SL_RESULT_SUCCESS) {
+            LOGE("Start player failed: %d", result);
+            return false;
+        }
+        // No audio is submitted before start. A stopped player is terminal, so an
+        // OEM callback from Clear() cannot later retire a buffer from a new run.
+        std::lock_guard<std::mutex> lock(mutex);
+        startedOnce = true;
+        accepting = true;
+        return true;
     }
 
     void stop() {
         if (!initialized) return;
-        (*playInterface)->SetPlayState(playInterface, SL_PLAYSTATE_STOPPED);
-        if (bufferQueueInterface != nullptr) {
-            (*bufferQueueInterface)->Clear(bufferQueueInterface);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            accepting = false;
+            condition.notify_all();
         }
+        // Never hold the callback's mutex across driver calls.
+        (*playInterface)->SetPlayState(playInterface, SL_PLAYSTATE_STOPPED);
+        (*bufferQueueInterface)->Clear(bufferQueueInterface);
         std::lock_guard<std::mutex> lock(mutex);
-        pendingBuffers.clear();
-        condition.notify_all();
+        slots.clear();
     }
 
-    int write(const uint8_t *data, size_t length) {
-        if (!initialized || bufferQueueInterface == nullptr || length == 0) return -1;
-        std::vector<uint8_t> buffer(data, data + length);
-        std::unique_lock<std::mutex> lock(mutex);
-        // Match the four hardware slots and detect stalled vendor callbacks.
-        if (!condition.wait_for(lock, std::chrono::seconds(2), [this] {
-                return pendingBuffers.size() < 4;
-            })) {
-            LOGE("Buffer queue stalled");
+    int write(JNIEnv *env, jbyteArray source, jint offset, jint length) {
+        if (!initialized || bufferQueueInterface == nullptr || length <= 0) return -1;
+        size_t chunkBytes = 0;
+        uint8_t *slot = nullptr;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            if (!condition.wait_for(lock, std::chrono::milliseconds(preferLowLatency ? 180 : 450), [this] {
+                    return !accepting || slots.count() < slots.capacity();
+                })) {
+                ++stalledWrites;
+                LOGE("Buffer queue stalled");
+                return -1;
+            }
+            if (!accepting) return -1;
+            slot = slots.reserve(static_cast<size_t>(length), chunkBytes);
+            if (slot == nullptr) return -1;
+            peakFrames = std::max(peakFrames, slots.queuedFrames());
+        }
+
+        // Copy only this frame-aligned fragment directly to its HAL-owned slot.
+        // Never pin/copy the entire Java array, and do not allocate per write.
+        env->GetByteArrayRegion(source, offset, static_cast<jsize>(chunkBytes),
+                                reinterpret_cast<jbyte *>(slot));
+        if (env->ExceptionCheck()) {
+            std::lock_guard<std::mutex> lock(mutex);
+            slots.cancelTail();
             return -1;
         }
-        pendingBuffers.push_back(std::move(buffer));
-        std::vector<uint8_t> &current = pendingBuffers.back();
-        SLresult result = (*bufferQueueInterface)->Enqueue(bufferQueueInterface, current.data(), static_cast<SLuint32>(current.size()));
+        SLresult result = (*bufferQueueInterface)->Enqueue(bufferQueueInterface, slot,
+                                                          static_cast<SLuint32>(chunkBytes));
         if (result != SL_RESULT_SUCCESS) {
+            std::lock_guard<std::mutex> lock(mutex);
+            // A failed enqueue has no callback for the reserved tail; callbacks
+            // for preceding slots may already have completed meanwhile.
+            slots.cancelTail();
             LOGE("Enqueue buffer failed: %d", result);
-            pendingBuffers.pop_back();
             return -1;
         }
-        return static_cast<int>(length);
+        std::lock_guard<std::mutex> lock(mutex);
+        acceptedFrames += chunkBytes / frameBytes;
+        return static_cast<int>(chunkBytes);
+    }
+
+    jstring diagnostics(JNIEnv *env) {
+        char detail[384];
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            std::snprintf(detail, sizeof(detail),
+                          "backend=OpenSL_ES requestedLowLatency=%s lowLatencyConfigAccepted=%s"
+                          " slots=%zu slotFrames=%zu queuedFrames=%zu peakQueuedFrames=%zu"
+                          " acceptedFrames=%llu queueEmptyEvents=%llu stalledWrites=%llu",
+                          preferLowLatency ? "true" : "false", lowLatencyConfigAccepted ? "true" : "false",
+                          slots.capacity(), slots.slotFrames(), slots.queuedFrames(), peakFrames,
+                          acceptedFrames, emptyEvents, stalledWrites);
+        }
+        return env->NewStringUTF(detail);
     }
 
     void release() {
@@ -204,9 +268,8 @@ private:
         auto *player = static_cast<OpenSLPlayer *>(context);
         if (player == nullptr) return;
         std::lock_guard<std::mutex> lock(player->mutex);
-        if (!player->pendingBuffers.empty()) {
-            player->pendingBuffers.pop_front();
-        }
+        if (!player->accepting) return;
+        if (player->slots.finish() && player->slots.count() == 0) ++player->emptyEvents;
         player->condition.notify_one();
     }
 
@@ -219,13 +282,22 @@ private:
     bool initialized = false;
     std::mutex mutex;
     std::condition_variable condition;
-    std::deque<std::vector<uint8_t>> pendingBuffers;
+    audioshare::PcmSlots slots;
+    bool startedOnce = false;
+    bool accepting = false;
+    bool preferLowLatency = false;
+    bool lowLatencyConfigAccepted = false;
+    size_t frameBytes = 0;
+    size_t peakFrames = 0;
+    unsigned long long acceptedFrames = 0;
+    unsigned long long emptyEvents = 0;
+    unsigned long long stalledWrites = 0;
 };
 
 extern "C"
 JNIEXPORT jlong JNICALL
 Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeCreate(JNIEnv *env, jclass clazz) {
-    auto *player = new OpenSLPlayer();
+    auto *player = new (std::nothrow) OpenSLPlayer();
     return reinterpret_cast<jlong>(player);
 }
 
@@ -234,10 +306,10 @@ JNIEXPORT jboolean JNICALL
 Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeInit(JNIEnv *env, jclass clazz,
                                                                  jlong handle, jint sampleRate,
                                                                  jint channelCount,
-                                                                 jint channelMask) {
+                                                                 jint channelMask, jboolean lowLatency) {
     auto *player = reinterpret_cast<OpenSLPlayer *>(handle);
     if (player == nullptr) return JNI_FALSE;
-    bool result = player->init(sampleRate, channelCount, channelMask);
+    bool result = player->init(sampleRate, channelCount, channelMask, lowLatency == JNI_TRUE);
     return result ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -259,11 +331,7 @@ Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeWrite(JNIEnv *env, j
     if (player == nullptr || array == nullptr) return -1;
     jsize arrayLength = env->GetArrayLength(array);
     if (offset < 0 || length <= 0 || offset > arrayLength || length > arrayLength - offset) return -1;
-    jbyte *data = env->GetByteArrayElements(array, nullptr);
-    if (data == nullptr) return -1;
-    int written = player->write(reinterpret_cast<uint8_t *>(data + offset), static_cast<size_t>(length));
-    env->ReleaseByteArrayElements(array, data, JNI_ABORT);
-    return written;
+    return player->write(env, array, offset, length);
 }
 
 extern "C"
@@ -282,4 +350,12 @@ Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeRelease(JNIEnv *env,
     auto *player = reinterpret_cast<OpenSLPlayer *>(handle);
     if (player == nullptr) return;
     delete player;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_picapico_audioshare_audio_NativeOpenSLEngine_nativeDiagnostics(JNIEnv *env, jclass clazz,
+                                                                      jlong handle) {
+    auto *player = reinterpret_cast<OpenSLPlayer *>(handle);
+    return player == nullptr ? env->NewStringUTF("backend=OpenSL_ES state=closed") : player->diagnostics(env);
 }

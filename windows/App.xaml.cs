@@ -10,24 +10,27 @@ namespace AudioShare
     public partial class App : Application
     {
         System.Threading.Mutex procMutex;
+        private bool _ownsMutex;
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
             procMutex = new System.Threading.Mutex(true, "_AUDIO_SHARE_MUTEX", out var result);
-            if (!result)
+            _ownsMutex = result;
+            if (!_ownsMutex)
             {
                 try
                 {
                     using (var clientStream = new NamedPipeClientStream(".", "_AUDIO_SHARE_PIPE", PipeDirection.InOut, PipeOptions.None))
                     {
-                        clientStream.Connect();
+                        // A stale mutex or a starting/exiting primary instance must
+                        // not leave a second invocation hanging forever.
+                        clientStream.Connect(1500);
                     }
                 }
                 catch (Exception)
                 {
                 }
                 Current.Shutdown();
-                System.Diagnostics.Process.GetCurrentProcess().Kill();
                 return;
             }
             MainWindow = new MainWindow();
@@ -37,7 +40,8 @@ namespace AudioShare
         protected override void OnExit(ExitEventArgs e)
         {
             base.OnExit(e);
-            procMutex?.ReleaseMutex();
+            if (_ownsMutex) procMutex?.ReleaseMutex();
+            procMutex?.Dispose();
         }
     }
 }

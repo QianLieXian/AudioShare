@@ -12,4 +12,14 @@ public interface AudioOutputEngine {
     void release();
 
     int getAudioSessionId();
+
+    /** The real backend in use, including any hardware refusal of low-latency mode. */
+    default AudioApi actualBackend(AudioApi requested) {
+        return requested;
+    }
+
+    /** Output/HAL diagnostics, never presented as measured end-to-end latency. */
+    default String diagnostics() {
+        return getClass().getSimpleName();
+    }
 }

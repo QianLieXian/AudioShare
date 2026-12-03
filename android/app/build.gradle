@@ -19,8 +19,9 @@ android {
         applicationId "com.picapico.audioshare.stable"
         minSdk 21
         targetSdk 35
-        versionCode 181
-        versionName "1.8.0"
+        versionCode 182
+        versionName "1.8.1"
+        manifestPlaceholders = [appLabel: "@string/app_name"]
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled true
@@ -49,6 +50,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix ".debug"
+            manifestPlaceholders = [appLabel: "@string/app_name_test"]
             versionNameSuffix "-debug"
         }
         release {
@@ -74,6 +76,14 @@ android {
             path file("src/main/cpp/CMakeLists.txt")
             version "3.22.1"
         }
+    }
+}
+
+tasks.withType(Test).configureEach {
+    def wireFixtures = providers.systemProperty("audioshare.wireFixtures").orNull
+    if (wireFixtures) {
+        systemProperty "audioshare.wireFixtures", wireFixtures
+        inputs.dir(wireFixtures)
     }
 }
 

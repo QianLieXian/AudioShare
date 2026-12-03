@@ -71,6 +71,20 @@ public final class PcmStream {
         return length;
     }
 
+    /** Preserve framing, but retain only the newest bytes of a large legacy PCM packet. */
+    public static int readNewest(DataInputStream stream, byte[] buffer, int packetBytes) throws IOException {
+        if (buffer.length == 0 || packetBytes < 0) throw new IllegalArgumentException("Invalid PCM buffer");
+        int keep = Math.min(packetBytes, buffer.length);
+        int discard = packetBytes - keep;
+        while (discard > 0) {
+            int chunk = Math.min(discard, buffer.length);
+            stream.readFully(buffer, 0, chunk);
+            discard -= chunk;
+        }
+        stream.readFully(buffer, 0, keep);
+        return keep;
+    }
+
     public static void writeFully(AudioOutputEngine engine, byte[] buffer, int length) throws IOException {
         int offset = 0;
         while (offset < length) {

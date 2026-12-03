@@ -74,6 +74,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView managerText;
     private TextView connectionText;
     private TextView transportText;
+    private TextView activeAudioOutput;
     private TextView signalState;
     private Spinner audioApiSpinner;
     private View copyAddress;
@@ -119,6 +120,7 @@ public class MainActivity extends AppCompatActivity {
         managerText = findViewById(R.id.managerText);
         connectionText = findViewById(R.id.connectionText);
         transportText = findViewById(R.id.transportText);
+        activeAudioOutput = findViewById(R.id.activeAudioOutput);
         signalState = findViewById(R.id.signalState);
         audioApiSpinner = findViewById(R.id.audioApiSpinner);
         copyAddress = findViewById(R.id.copyAddress);
@@ -256,8 +258,8 @@ public class MainActivity extends AppCompatActivity {
         audioApis.add(AudioApi.OPENSL);
         labels.add(getString(R.string.audio_api_opensl));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioApis.add(AudioApi.AAUDIO);
-            labels.add(getString(R.string.audio_api_aaudio));
+            audioApis.add(AudioApi.AUDIO_TRACK_LOW_LATENCY);
+            labels.add(getString(R.string.audio_api_audiotrack_low_latency));
         }
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, labels);
@@ -271,7 +273,10 @@ public class MainActivity extends AppCompatActivity {
                 if (!started || service == null || !audioApiSpinner.isEnabled()
                         || position < 0 || position >= audioApis.size()) return;
                 AudioApi selected = audioApis.get(position);
-                if (selected != service.getAudioApi()) service.setPreferredAudioApi(selected);
+                if (selected != service.getAudioApi()) {
+                    service.setPreferredAudioApi(selected);
+                    scheduleRender();
+                }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -307,6 +312,7 @@ public class MainActivity extends AppCompatActivity {
             signalState.setSelected(false);
             signalState.setText(started ? R.string.signal_unavailable : R.string.signal_starting);
             transportText.setText(R.string.connect_hint);
+            activeAudioOutput.setVisibility(View.GONE);
             managerSwitch.setEnabled(false);
             managerText.setClickable(false);
             return;
@@ -317,6 +323,12 @@ public class MainActivity extends AppCompatActivity {
         signalState.setText(playing ? R.string.signal_live : R.string.signal_ready);
         transportText.setText(playing ? transportLabel(service.getActiveTransportMode())
                 : R.string.connect_hint);
+        AudioApi active = playing ? service.getActiveAudioOutput() : null;
+        activeAudioOutput.setVisibility(active == null ? View.GONE : View.VISIBLE);
+        if (active != null) {
+            activeAudioOutput.setText(getString(R.string.audio_output_active,
+                    getString(audioApiLabel(active))));
+        }
         boolean webRunning = service.getHttpRunning();
         managerSwitch.setChecked(webRunning);
         managerSwitch.setEnabled(true);
@@ -334,6 +346,14 @@ public class MainActivity extends AppCompatActivity {
             lastListenPort = port;
             lastHttpPort = webPort;
             refreshAddresses();
+        }
+    }
+
+    private static int audioApiLabel(AudioApi api) {
+        switch (api) {
+            case OPENSL: return R.string.audio_api_opensl;
+            case AUDIO_TRACK_LOW_LATENCY: return R.string.audio_output_low_latency_active;
+            default: return R.string.audio_api_audiotrack;
         }
     }
 

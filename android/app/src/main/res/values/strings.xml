@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">AudioShare</string>
+    <string name="app_name_test">AudioShare Test</string>
     <string name="title">AudioShare</string>
     <string name="connected">Receiving audio</string>
     <string name="unconnected">Waiting for PC</string>
@@ -9,7 +10,7 @@
     <string name="audio_api_label">Audio output</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
-    <string name="audio_api_aaudio">AudioTrack (low latency)</string>
+    <string name="audio_api_audiotrack_low_latency">AudioTrack (request low latency)</string>
     <string name="audio_api_reconnect">Output API changes take effect after reconnecting.</string>
     <string name="receiver_status">Receiver status</string>
     <string name="receiver_starting">Starting receiver…</string>
@@ -20,7 +21,9 @@
     <string name="copy_lan_addresses">Copy</string>
     <string name="lan_addresses_copied">Addresses copied</string>
     <string name="app_version">v%1$s · Android API %2$d</string>
-    <string name="audio_output_hint">AudioTrack works on most devices. Reconnect to apply a change.</string>
+    <string name="audio_output_hint">Choose the output for the next connection. Android may use its normal mixer.</string>
+    <string name="audio_output_low_latency_active">AudioTrack (low-latency mode)</string>
+    <string name="audio_output_active">Now playing through: %1$s</string>
     <string name="web_control">Web music controls</string>
     <string name="web_control_starting">Finding the web address…</string>
     <string name="web_control_error">Could not change the web controls</string>

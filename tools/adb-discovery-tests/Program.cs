@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.IO;
 using System.Diagnostics;
+using System.Text;
 using AudioShare;
 
 static void Assert(bool condition, string description)
@@ -46,6 +47,17 @@ Assert(AdbDeviceDiscovery.ParseSdk("denied") == 0 && AdbDeviceDiscovery.ParseSdk
 Assert(!AdbDeviceDiscovery.CanRunReceiver(19), "older-than-minimum Android does not enter auto candidates");
 Assert(AdbDeviceDiscovery.CanRunReceiver(0) && AdbDeviceDiscovery.CanRunReceiver(21) &&
     AdbDeviceDiscovery.CanRunReceiver(36), "unknown and supported SDKs remain eligible to negotiate");
+
+static bool ReadsLanPort(string packet, int expected) =>
+    LanDiscoveryAnnouncement.TryReadAudioPort(Encoding.ASCII.GetBytes(packet), out int found) &&
+    found == expected;
+Assert(ReadsLanPort("picapico-audio-share@8088", 8088), "LAN discovery accepts legacy two-field announcements");
+Assert(ReadsLanPort("picapico-audio-share@8088@0", 8088), "LAN discovery accepts Android with web controls disabled");
+Assert(ReadsLanPort("picapico-audio-share@65535@8080", 65535), "LAN discovery uses stream and not web port");
+Assert(!ReadsLanPort("picapico-audio-share@65536@8080", 65536) &&
+    !ReadsLanPort("picapico-audio-share@0@8080", 0) &&
+    !ReadsLanPort("picapico-audio-share@-1@8080", -1) &&
+    !ReadsLanPort("picapico-audio-share@8088@8080@5", 8088), "LAN discovery rejects invalid announcements");
 
 // A fake local adb CLI exercises argument propagation and the timeout without any phone.
 if (!OperatingSystem.IsWindows())

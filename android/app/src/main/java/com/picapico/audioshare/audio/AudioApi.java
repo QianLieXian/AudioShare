@@ -5,7 +5,7 @@ import androidx.annotation.NonNull;
 public enum AudioApi {
     AUDIO_TRACK("AudioTrack"),
     OPENSL("OpenSL ES"),
-    AAUDIO("AudioTrack (Low Latency)");
+    AUDIO_TRACK_LOW_LATENCY("AudioTrack (Low Latency)");
 
     private final String displayName;
 
@@ -18,6 +18,8 @@ public enum AudioApi {
     }
 
     public static AudioApi fromPreference(@NonNull String value) {
+        // Upgrading keeps the old preference without claiming to use native AAudio.
+        if ("AAUDIO".equalsIgnoreCase(value)) return AUDIO_TRACK_LOW_LATENCY;
         for (AudioApi api : values()) {
             if (api.name().equalsIgnoreCase(value)) {
                 return api;

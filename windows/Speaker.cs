@@ -57,6 +57,7 @@ namespace AudioShare
         private bool _disposed = false;
         private string activeProtocol = string.Empty;
         public string ActiveProtocol => activeProtocol;
+        public PcmModePreference? ActiveRequestedMode { get; private set; }
         public PcmModePreference ModePreference { get; set; }
         public bool PreferLegacyProtocol
         {
@@ -219,6 +220,7 @@ namespace AudioShare
                 return;
             }
             if (_disposed || _channel == AudioChannel.None || Connected || !await connectGate.WaitAsync(0)) return;
+            var requestedMode = ModePreference;
             var lifetime = new CancellationTokenSource();
             connectionCancellation = lifetime;
             var token = lifetime.Token;
@@ -230,14 +232,14 @@ namespace AudioShare
                     // Both a physical USB serial and an already paired Wi-Fi ADB serial
                     // are transported through the same device-scoped local forward.
                     await PrepareAdbEndpoint(token);
-                    if (!await TryConnectProtocols(token)) throw new IOException("ADB receiver did not respond");
+                    if (!await TryConnectProtocols(requestedMode, token)) throw new IOException("ADB receiver did not respond");
                 }
                 else
                 {
                     // A manual LAN address never probes port 5555 or installs via ADB.
                     if (!TryParseLanAddress(_id, out _remoteIP, out _remotePort))
                         throw new IOException("Invalid LAN receiver address");
-                    if (!await TryConnectProtocols(token)) throw new IOException("LAN receiver did not respond");
+                    if (!await TryConnectProtocols(requestedMode, token)) throw new IOException("LAN receiver did not respond");
                 }
                 token.ThrowIfCancellationRequested();
                 var sessionClient = tcpClient;
@@ -250,6 +252,7 @@ namespace AudioShare
                 AudioManager.AudioAvailable += OnAudioAvailable;
                 AudioManager.Stoped += OnAudioStoped;
                 if (!AudioManager.StartCapture()) throw new IOException("Windows audio capture failed to start");
+                ActiveRequestedMode = requestedMode;
                 SetConnectStatus(ConnectStatus.Connected);
                 _ = MonitorSession(sessionClient, frameSender, lifetime);
             }
@@ -266,12 +269,12 @@ namespace AudioShare
             }
         }
 
-        private async Task<bool> TryConnectProtocols(CancellationToken token)
+        private async Task<bool> TryConnectProtocols(PcmModePreference requestedMode, CancellationToken token)
         {
             await RequestTcp(Command.Stop, force: true, cancellation: token);
             // ADB launches older receivers asynchronously; a ready/closed response after
             // the first connection is independently checked on each version attempt.
-            var candidates = PcmProtocol.Candidates(ModePreference, IsWirelessAdb, DeviceSdk);
+            var candidates = PcmProtocol.Candidates(requestedMode);
             foreach (var mode in candidates)
             {
                 for (int attempt = 0; attempt < (_isUSB ? 2 : 1); attempt++)
@@ -461,6 +464,7 @@ namespace AudioShare
             _remoteIP = string.Empty;
             _remotePort = -1;
             SetActiveProtocol(string.Empty);
+            ActiveRequestedMode = null;
             SetConnectStatus(ConnectStatus.UnConnected, toast);
             if (port > 0 && !string.IsNullOrEmpty(serial))
             {
@@ -498,9 +502,6 @@ namespace AudioShare
         {
             return _connectStatus == ConnectStatus.UnConnected;
         }
-
-        // Retained for older controller callers; the socket writer owns idle heartbeats.
-        public void SendHeartbeat() { }
 
         private async Task SendLatestVolume(int sequence, int volume)
         {

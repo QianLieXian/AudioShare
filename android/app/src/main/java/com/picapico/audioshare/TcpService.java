@@ -7,7 +7,6 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
@@ -20,12 +19,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
-import androidx.core.content.ContextCompat;
 
 import com.phicomm.speaker.player.light.PlayerVisualizer;
 import com.picapico.audioshare.audio.AudioApi;
@@ -48,13 +47,18 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Collections;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class TcpService extends NotificationService {
     private static final String TAG = "AudioShareService";
@@ -66,24 +70,67 @@ public class TcpService extends NotificationService {
     private volatile LocalServerSocket localServerSocket = null;
     private volatile ServerSocket serverSocket = null;
     private AudioManager mAudioManager = null;
-    private AudioOutputEngine mAudioEngine = null;
-    private volatile OutputStream mSocketOutputStream = null;
     private volatile AudioApi mAudioApi = AudioApi.AUDIO_TRACK;
     private int maxAudioVolume = 15;
 
     private volatile boolean destroyed;
     private Timer broadcastTimer;
-    private AudioFocusRequest audioFocusRequest;
-    private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
-        Log.i(TAG, "audio focus changed: " + change);
-        if (change < 0) closePlayer();
-    };
     private WakeLockManager mWakeLockManager;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private volatile HttpServer httpServer;
     private final ExecutorService tcpHandshakes = handshakeExecutor("TCP");
     private final ExecutorService adbHandshakes = handshakeExecutor("ADB");
     private volatile int activeTransportMode = -1;
+    private volatile AudioApi activeAudioOutput;
+    private static final int REALTIME_IDLE_MS = 15_000, LEGACY_IDLE_MS = 30_000;
+    private static final int FOCUS_NORMAL = 0, FOCUS_DUCK = 1, FOCUS_PAUSE = 2;
+    private final ExecutorService heartbeatWriter = new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), runnable -> new Thread(runnable, "AudioShare-heartbeat"));
+    private final Set<Closeable> handshakeClients = Collections.newSetFromMap(new ConcurrentHashMap<Closeable, Boolean>());
+    private volatile PlaybackSession activeSession;
+    private static final Object VISUALIZER_LOCK = new Object();
+    private static PlaybackSession visualizerOwner;
+
+    private static final class PlaybackSession {
+        final Closeable socket;
+        final int idleMs;
+        final AtomicBoolean closing = new AtomicBoolean();
+        final AtomicLong receivedBytes = new AtomicLong();
+        volatile long lastFrameAt = SystemClock.elapsedRealtime();
+        volatile OutputStream heartbeatOutput;
+        volatile PcmPacketQueue queue;
+        volatile int focusState = FOCUS_NORMAL;
+        volatile int focusGeneration;
+        AudioFocusRequest focusRequest; // Accessed only by the playback thread.
+        AudioManager.OnAudioFocusChangeListener focusListener;
+
+        PlaybackSession(Closeable socket, boolean realtime) {
+            this.socket = socket;
+            idleMs = realtime ? REALTIME_IDLE_MS : LEGACY_IDLE_MS;
+        }
+
+        void close() {
+            if (!closing.compareAndSet(false, true)) return;
+            PcmPacketQueue current = queue;
+            if (current != null) current.close(null);
+            disconnectSocket(socket);
+        }
+
+        synchronized void changeFocus(int next) {
+            if (closing.get() || next == focusState) return;
+            focusState = next;
+            focusGeneration++;
+            PcmPacketQueue current = queue;
+            if (current != null) current.discardForPause();
+        }
+
+        synchronized boolean publish(PcmPacketQueue target, PcmPacketQueue.Frame frame,
+                                     int length, int generation) {
+            if (closing.get() || generation != focusGeneration || focusState == FOCUS_PAUSE) return false;
+            target.publish(frame, length, System.nanoTime());
+            return true;
+        }
+    }
 
     // Never block the accept loop on a partial hello, and never queue unbounded sockets.
     private static ExecutorService handshakeExecutor(String transport) {
@@ -93,7 +140,16 @@ public class TcpService extends NotificationService {
 
     public int getActiveTransportMode() { return activeTransportMode; }
 
+    @Nullable
+    public AudioApi getActiveAudioOutput() { return activeAudioOutput; }
+
     private void submitClient(Closeable socket, ExecutorService executor) {
+        handshakeClients.add(socket);
+        if (destroyed) {
+            handshakeClients.remove(socket);
+            closeQuietly(socket);
+            return;
+        }
         try {
             executor.execute(() -> {
                 try {
@@ -101,18 +157,68 @@ public class TcpService extends NotificationService {
                 } catch (IOException | RuntimeException e) {
                     closeQuietly(socket);
                     if (!destroyed) Log.d(TAG, "Client handshake ended: " + e);
+                } finally {
+                    handshakeClients.remove(socket);
                 }
             });
         } catch (RejectedExecutionException e) {
+            handshakeClients.remove(socket);
             closeQuietly(socket);
         }
     }
 
     private static void closeQuietly(Closeable closer) {
         if (closer != null) {
-            try { closer.close(); } catch (IOException ignored) { }
+            try { closer.close(); } catch (IOException | RuntimeException ignored) { }
         }
     }
+    private static void disconnectSocket(Closeable closer) {
+        // Explicit shutdown wakes blocking read/write calls even on OEMs whose
+        // LocalSocket close() only releases this Java object's descriptor reference.
+        if (closer instanceof LocalSocket) {
+            LocalSocket socket = (LocalSocket) closer;
+            try { socket.shutdownInput(); } catch (IOException | RuntimeException ignored) { }
+            try { socket.shutdownOutput(); } catch (IOException | RuntimeException ignored) { }
+        } else if (closer instanceof Socket) {
+            Socket socket = (Socket) closer;
+            try { socket.shutdownInput(); } catch (IOException | RuntimeException ignored) { }
+            try { socket.shutdownOutput(); } catch (IOException | RuntimeException ignored) { }
+        }
+        closeQuietly(closer);
+    }
+
+    private synchronized boolean enterPlaybackForeground(PlaybackSession session) {
+        if (destroyed || activeSession != session || session.closing.get()) return false;
+        initNotification();
+        mWakeLockManager.acquireWakeLock();
+        return true;
+    }
+
+    private static void startVisualizer(PlaybackSession session, int audioSessionId) {
+        if (audioSessionId <= 0) return;
+        synchronized (VISUALIZER_LOCK) {
+            if (session.closing.get()) return;
+            visualizerOwner = session;
+            try { PlayerVisualizer.startBase(audioSessionId); }
+            catch (LinkageError | RuntimeException e) { Log.d(TAG, "Visualizer unavailable", e); }
+        }
+    }
+
+    private static void stopVisualizer(PlaybackSession session) {
+        synchronized (VISUALIZER_LOCK) {
+            if (visualizerOwner != session) return;
+            visualizerOwner = null;
+            try { PlayerVisualizer.stopBase(); }
+            catch (LinkageError | RuntimeException e) { Log.d(TAG, "Visualizer cleanup unavailable", e); }
+        }
+    }
+
+    private static String backendDiagnostics(AudioOutputEngine engine) {
+        if (engine == null) return "";
+        try { return engine.diagnostics(); }
+        catch (LinkageError | RuntimeException ignored) { return "backendDiagnosticsUnavailable"; }
+    }
+
     private SharedPreferences mSharedPreferences;
     @Override
     public void onCreate() {
@@ -122,7 +228,7 @@ public class TcpService extends NotificationService {
         mSharedPreferences = getSharedPreferences("app", Context.MODE_PRIVATE);
         mAudioApi = resolveAudioApiPreference();
         setAudioManager((AudioManager) getSystemService(Context.AUDIO_SERVICE));
-        if(mSharedPreferences.getBoolean("http-server", true)){
+        if(mSharedPreferences.getBoolean("http-server", false)){
             this.startHttpServer();
         }
         new Thread(this::startLocalServer, "AudioShare-USB").start();
@@ -143,13 +249,22 @@ public class TcpService extends NotificationService {
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
-        destroyed = true;
+        PlaybackSession session;
+        synchronized (this) {
+            destroyed = true;
+            session = activeSession;
+        }
         if (broadcastTimer != null) broadcastTimer.cancel();
+        heartbeatWriter.shutdownNow();
         tcpHandshakes.shutdownNow();
         adbHandshakes.shutdownNow();
-        closePlayer();
-        stopForeground(true);
+        for (Closeable client : handshakeClients) disconnectSocket(client);
+        if (session != null) {
+            session.close();
+            stopVisualizer(session);
+        }
+        try { stopForeground(true); } catch (RuntimeException e) { Log.d(TAG, "Foreground already stopped", e); }
+        try { mWakeLockManager.releaseWakeLock(); } catch (RuntimeException e) { Log.d(TAG, "Wake lock already released", e); }
         Log.i(TAG, "Service on destroy");
         try {
             if(localServerSocket != null){
@@ -167,7 +282,13 @@ public class TcpService extends NotificationService {
         } catch (IOException e) {
             Log.e(TAG, "close tcp server error: " + e);
         }
-        if(httpServer != null) httpServer.stop();
+        HttpServer music = httpServer;
+        httpServer = null;
+        try {
+            if (music != null) music.stop();
+        } finally {
+            super.onDestroy();
+        }
     }
 
     private byte readHead(InputStream stream) throws IOException {
@@ -192,10 +313,12 @@ public class TcpService extends NotificationService {
         }else if(command == 3) {
             PlayerVisualizer.updateTimeMillis();
         }else if(command == 4) {
-            closePlayer();
+            PlaybackSession stopped = activeSession;
+            if (stopped == null) return;
+            stopped.close();
             synchronized (this) {
-                long end = android.os.SystemClock.elapsedRealtime() + 500;
-                while (isPlaying) {
+                long end = SystemClock.elapsedRealtime() + 500;
+                while (activeSession == stopped) {
                     long remaining = end - android.os.SystemClock.elapsedRealtime();
                     if (remaining <= 0) break;
                     try { wait(remaining); }
@@ -243,9 +366,14 @@ public class TcpService extends NotificationService {
             PcmStream.validateFormat(sampleRate, channel);
             int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
             final int wireChannels = Integer.bitCount(channel);
+            final AudioApi preferred = mAudioApi;
             int targetMask = channel;
             int candidateBuffer = AudioTrack.getMinBufferSize(sampleRate, targetMask, audioFormat);
-            if (candidateBuffer <= 0 && wireChannels > 2) {
+            if (candidateBuffer <= 0 && preferred == AudioApi.OPENSL) {
+                // OpenSL is not constrained by AudioTrack's getMinBufferSize result.
+                // This hint is not reused if we later fall back to AudioTrack.
+                candidateBuffer = PcmStream.v2MaximumBytes(sampleRate, wireChannels * 2);
+            } else if (candidateBuffer <= 0 && wireChannels > 2) {
                 targetMask = AudioFormat.CHANNEL_OUT_STEREO;
                 candidateBuffer = AudioTrack.getMinBufferSize(sampleRate, targetMask, audioFormat);
             }
@@ -257,32 +385,32 @@ public class TcpService extends NotificationService {
             int receiveBytes = realtime
                     ? Math.max(1024, PcmStream.v2MaximumBytes(sampleRate, Integer.bitCount(channel) * 2) * 2)
                     : bufferSizeInBytes;
+            int idleMs = realtime ? REALTIME_IDLE_MS : LEGACY_IDLE_MS;
             if (isLocal) {
-                ((LocalSocket)socket).setSoTimeout(30000);
+                ((LocalSocket)socket).setSoTimeout(idleMs);
                 try { ((LocalSocket)socket).setReceiveBufferSize(receiveBytes); }
                 catch (IOException ignored) { /* OEM socket may not expose tuning. */ }
             } else {
-                ((Socket)socket).setSoTimeout(30000);
+                ((Socket)socket).setSoTimeout(idleMs);
                 try { ((Socket)socket).setReceiveBufferSize(receiveBytes); }
                 catch (IOException ignored) { /* Keep the OS default. */ }
             }
-            if (!claimPlayer(socket)) {
+            PlaybackSession session = claimPlayer(socket, realtime);
+            if (session == null) {
                 socket.close();
                 return;
             }
             final boolean adb = isLocal;
-            new Thread(() -> playAudio(
-                    sampleRate,
-                    channel,
-                    outputMask,
-                    audioFormat,
-                    bufferSizeInBytes,
-                    socket,
-                    stream,
-                    outputStream,
-                    wireMode,
-                    adb
-            ), "AudioShare-PCM-output").start();
+            try {
+                new Thread(() -> playAudio(
+                        sampleRate, channel, outputMask, audioFormat, bufferSizeInBytes,
+                        session, stream, outputStream, wireMode, adb, preferred
+                ), "AudioShare-PCM-output").start();
+            } catch (RuntimeException | Error e) {
+                session.close();
+                releasePlayer(session);
+                throw e;
+            }
         }else {
             processControlStream(command, stream);
             socket.close();
@@ -307,8 +435,7 @@ public class TcpService extends NotificationService {
                         } catch (Exception ignored) {
                         }
                     }
-                    Log.e(TAG, "process local client error: " + e);
-                    e.printStackTrace();
+                    if (!destroyed) Log.w(TAG, "Local socket connection failed", e);
                 }
             }
         } catch (Exception e) {
@@ -369,7 +496,7 @@ public class TcpService extends NotificationService {
                         } catch (Exception ignored) {
                         }
                     }
-                    Log.e(TAG, "accept tcp server error: " + e);
+                    if (!destroyed) Log.w(TAG, "LAN socket connection failed", e);
                 }
             }
         } catch (Exception e) {
@@ -385,43 +512,21 @@ public class TcpService extends NotificationService {
         }
     }
 
-    private boolean isPlaying = false;
-    private Closeable playerCloser = null;
-
-    private synchronized void setPlaying(boolean playing) {
-        isPlaying = playing;
-        if (!playing) notifyAll();
+    private synchronized PlaybackSession claimPlayer(Closeable socket, boolean realtime) {
+        if (destroyed || activeSession != null) return null;
+        activeSession = new PlaybackSession(socket, realtime);
+        return activeSession;
     }
 
-    private synchronized boolean claimPlayer(Closeable closer) {
-        if (destroyed || isPlaying) return false;
-        isPlaying = true;
-        playerCloser = closer;
-        return true;
+    private synchronized void releasePlayer(PlaybackSession session) {
+        if (activeSession != session) return;
+        activeTransportMode = -1;
+        activeAudioOutput = null;
+        activeSession = null;
+        notifyAll();
     }
 
-    private void closePlayer() {
-        Closeable closer = getPlayerCloser();
-        if (closer != null) {
-            try {
-                closer.close();
-            } catch (IOException e) {
-                Log.w(TAG, "close player failed", e);
-            }
-        }
-    }
-
-    private synchronized void setPlayerCloser(Closeable closer) {
-        playerCloser = closer;
-    }
-
-    private synchronized Closeable getPlayerCloser() {
-        return playerCloser;
-    }
-
-    public synchronized boolean getPlaying() {
-        return isPlaying;
-    }
+    public boolean getPlaying() { return activeSession != null; }
 
     private int listenPort = 8088;
 
@@ -433,7 +538,7 @@ public class TcpService extends NotificationService {
         return listenPort;
     }
 
-    private int httpPort = 8088;
+    private int httpPort;
     private String mVersionName="";
 
     private synchronized void setHttpPort(int httpPort) {
@@ -445,7 +550,7 @@ public class TcpService extends NotificationService {
     }
 
     public synchronized boolean getHttpRunning() {
-        return mSharedPreferences.getBoolean("http-server", true) && httpServer != null;
+        return mSharedPreferences.getBoolean("http-server", false) && httpServer != null;
     }
 
     public synchronized void setHttpRunning(boolean running) {
@@ -455,6 +560,7 @@ public class TcpService extends NotificationService {
         } else {
             HttpServer current = httpServer;
             httpServer = null;
+            setHttpPort(0);
             setMediaSessionCallback(null);
             if (current != null) current.stop();
         }
@@ -464,7 +570,7 @@ public class TcpService extends NotificationService {
     private AudioApi resolveAudioApiPreference() {
         String value = mSharedPreferences.getString("audio-api", AudioApi.AUDIO_TRACK.name());
         AudioApi api = AudioApi.fromPreference(value);
-        if (api == AudioApi.AAUDIO && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        if (api == AudioApi.AUDIO_TRACK_LOW_LATENCY && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return AudioApi.AUDIO_TRACK;
         }
         return api;
@@ -507,171 +613,218 @@ public class TcpService extends NotificationService {
     }
 
     private void playAudio(int sampleRateInHz, int wireChannelConfig, int channelConfig,
-                           int audioEncoding, int bufferSizeInBytes,
-                           Closeable closer, InputStream inputStream, OutputStream outputStream,
-                           PcmStream.Mode wireMode, boolean adb){
+                           int audioEncoding, int bufferSizeInBytes, PlaybackSession session,
+                           InputStream inputStream, OutputStream outputStream, PcmStream.Mode wireMode,
+                           boolean adb, AudioApi preferred) {
         final boolean realtime = wireMode != PcmStream.Mode.LEGACY;
-        java.util.concurrent.atomic.AtomicLong receivedBytes = new java.util.concurrent.atomic.AtomicLong();
-        long writtenBytes = 0;
-        long nextStats = 0;
+        long writtenBytes = 0, nextStats = 0, worstQueueAge = 0, legacyTrimBytes = 0;
         PcmPacketQueue queue = null;
+        AudioOutputEngine engine = null;
         Thread reader = null;
+        String backendStats = "";
         try {
+            if (destroyed || session.closing.get()) return;
             try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO); }
             catch (RuntimeException ignored) { }
-            initNotification();
-            mWakeLockManager.acquireWakeLock();
+            if (!enterPlaybackForeground(session)) return;
             HttpServer music = httpServer;
-            if(music != null) music.getAudioPlayer().pause();
-            int channelCount = Integer.bitCount(channelConfig);
-            int wireChannelCount = Integer.bitCount(wireChannelConfig);
-            Log.i(TAG, "PCM start: manufacturer=" + Build.MANUFACTURER + " model=" + Build.MODEL
-                    + " sdk=" + Build.VERSION.SDK_INT + " api=" + mAudioApi
-                    + " rate=" + sampleRateInHz + " mask=" + channelConfig
-                    + " channels=" + channelCount + " wireChannels=" + wireChannelCount + " wire=" + wireMode
-                    + " buffer=" + bufferSizeInBytes);
+            if (music != null) music.getAudioPlayer().pause();
+
+            final int wireChannels = Integer.bitCount(wireChannelConfig);
+            int channels = Integer.bitCount(channelConfig);
+            AudioApi requestedBackend = preferred; // This session retains its selected engine.
             boolean prepared = false;
             try {
-                mAudioEngine = AudioOutputFactory.create(mAudioApi, realtime);
-                prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig, audioEncoding, bufferSizeInBytes);
+                engine = AudioOutputFactory.create(requestedBackend, realtime);
+                prepared = engine.prepare(sampleRateInHz, channels, channelConfig, audioEncoding, bufferSizeInBytes);
             } catch (LinkageError | RuntimeException e) {
-                Log.w(TAG, "preferred audio engine unavailable", e);
+                Log.w(TAG, "Preferred audio engine unavailable", e);
             }
             if (!prepared) {
-                Log.w(TAG, "preferred audio api failed, fallback to AudioTrack");
-                if (mAudioEngine != null) mAudioEngine.release();
-                mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
-                prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig, audioEncoding, bufferSizeInBytes);
-            }
-            if (!prepared && channelCount > 2) {
-                // Some OEM implementations report a valid min buffer for an output
-                // they cannot actually open. Keep wire framing and mix locally.
-                channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
-                channelCount = 2;
+                if (engine != null) engine.release();
+                requestedBackend = AudioApi.AUDIO_TRACK;
+                engine = AudioOutputFactory.create(requestedBackend);
                 bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRateInHz, channelConfig, audioEncoding);
-                if (bufferSizeInBytes > 0) {
-                    mAudioEngine.release();
-                    mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
-                    prepared = mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig,
-                            audioEncoding, bufferSizeInBytes);
-                }
+                prepared = bufferSizeInBytes > 0 &&
+                        engine.prepare(sampleRateInHz, channels, channelConfig, audioEncoding, bufferSizeInBytes);
             }
-            if (!prepared) {
-                Log.e(TAG, "prepare audio engine failed");
-                mAudioEngine.release();
-                mAudioEngine = null;
-                return;
+            if (!prepared && channels > 2) {
+                channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
+                channels = 2;
+                bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRateInHz, channelConfig, audioEncoding);
+                if (bufferSizeInBytes > 0)
+                    prepared = engine.prepare(sampleRateInHz, channels, channelConfig, audioEncoding, bufferSizeInBytes);
             }
-            if (!requestAudioFocus()) throw new IOException("Audio focus denied");
-            int frameSize = wireChannelCount * 2;
-            int maximum = realtime ? PcmStream.v2MaximumBytes(sampleRateInHz, frameSize) : PcmStream.MAX_PACKET_BYTES;
-            byte[] buffer = new byte[realtime ? maximum : Math.min(bufferSizeInBytes, maximum)];
-            int dataLength;
+            if (!prepared) throw new IOException("Could not prepare audio output");
+            if (session.closing.get() || !requestAudioFocus(session)) throw new IOException("Audio focus unavailable");
             try {
-                mAudioEngine.start();
+                engine.start();
             } catch (RuntimeException e) {
-                if (mAudioEngine instanceof com.picapico.audioshare.audio.AudioTrackEngine
-                        && !realtime && mAudioApi == AudioApi.AUDIO_TRACK) throw e;
-                Log.w(TAG, "preferred engine start failed, fallback to AudioTrack", e);
-                mAudioEngine.release();
-                mAudioEngine = AudioOutputFactory.create(AudioApi.AUDIO_TRACK);
-                if (!mAudioEngine.prepare(sampleRateInHz, channelCount, channelConfig, audioEncoding, bufferSizeInBytes)) {
-                    throw new IOException("Fallback AudioTrack preparation failed", e);
+                if (!realtime && requestedBackend == AudioApi.AUDIO_TRACK) throw e;
+                Log.w(TAG, "Preferred engine start failed; using standard AudioTrack", e);
+                engine.release();
+                requestedBackend = AudioApi.AUDIO_TRACK;
+                engine = AudioOutputFactory.create(requestedBackend);
+                bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRateInHz, channelConfig, audioEncoding);
+                boolean fallback = bufferSizeInBytes > 0 &&
+                        engine.prepare(sampleRateInHz, channels, channelConfig, audioEncoding, bufferSizeInBytes);
+                if (!fallback && channels > 2) {
+                    channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
+                    channels = 2;
+                    bufferSizeInBytes = AudioTrack.getMinBufferSize(sampleRateInHz, channelConfig, audioEncoding);
+                    fallback = bufferSizeInBytes > 0 &&
+                            engine.prepare(sampleRateInHz, channels, channelConfig, audioEncoding, bufferSizeInBytes);
                 }
-                mAudioEngine.start();
+                if (!fallback) throw new IOException("Fallback AudioTrack preparation failed", e);
+                engine.start();
             }
-            int sessionId = mAudioEngine.getAudioSessionId();
-            if (sessionId > 0) {
-                PlayerVisualizer.startBase(sessionId);
-            } else {
-                PlayerVisualizer.stopBase();
+            if (session.closing.get()) return;
+            activeAudioOutput = engine.actualBackend(requestedBackend);
+            backendStats = backendDiagnostics(engine);
+            int sessionId = engine.getAudioSessionId();
+            startVisualizer(session, sessionId);
+
+            int frameSize = wireChannels * 2;
+            int maximum = realtime ? PcmStream.v2MaximumBytes(sampleRateInHz, frameSize) : PcmStream.MAX_PACKET_BYTES;
+            final DataInputStream stream = new DataInputStream(inputStream);
+            // Legacy permits large framed packets. Keep parsing its original limit,
+            // but never allocate or play seconds of stale PCM from a single packet.
+            byte[] legacyBuffer = realtime ? null : new byte[((sampleRateInHz * 120 + 999) / 1000) * frameSize];
+            if (realtime) {
+                int byteBudget = ((sampleRateInHz * 55 + 999) / 1000) * frameSize;
+                int catchUp = ((sampleRateInHz * 35 + 999) / 1000) * frameSize;
+                queue = new PcmPacketQueue(5, maximum, 65, byteBudget, catchUp);
+                session.queue = queue;
             }
-            Log.i(TAG, "play audio ready to read: engine=" + mAudioEngine.getClass().getSimpleName()
-                    + " session=" + sessionId + " mediaVolume="
-                    + mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
             outputStream.write(wireMode.ready);
             outputStream.flush();
-            mSocketOutputStream = outputStream;
+            session.heartbeatOutput = outputStream;
             activeTransportMode = wireMode.ordinal() * 2 + (adb ? 1 : 0);
+            Log.i(TAG, "PCM ready: sdk=" + Build.VERSION.SDK_INT + " wire=" + wireMode +
+                    " transport=" + (adb ? "ADB" : "LAN") + " rate=" + sampleRateInHz +
+                    " channels=" + channels + " wireChannels=" + wireChannels + " backend=" + activeAudioOutput +
+                    " audioSession=" + sessionId + " " + backendStats);
             notifyMessage();
-            DataInputStream stream = new DataInputStream(inputStream);
             if (realtime) {
-                // Read independently of the Android HAL. If it stalls, the network reader
-                // replaces oldest PCM rather than letting TCP accumulate a delayed stream.
-                int bufferedBytes = ((sampleRateInHz * 55 + 999) / 1000) * frameSize;
-                queue = new PcmPacketQueue(5, maximum, 65, bufferedBytes);
                 final PcmPacketQueue target = queue;
-                reader = new Thread(() -> readRealtime(stream, wireMode, frameSize, maximum, target, receivedBytes),
+                reader = new Thread(() -> readRealtime(stream, wireMode, frameSize, maximum, target, session),
                         "AudioShare-PCM-reader");
                 reader.start();
             }
-            while (!destroyed) {
+
+            while (!destroyed && !session.closing.get()) {
+                byte[] buffer;
+                int length;
+                PcmPacketQueue.Frame frame = null;
+                int focusGeneration = session.focusGeneration;
                 if (realtime) {
-                    dataLength = queue.take(buffer);
-                    if (dataLength < 0) break;
+                    frame = queue.takeFrame();
+                    if (frame == null) break;
+                    buffer = frame.bytes();
+                    length = frame.length();
+                    worstQueueAge = Math.max(worstQueueAge, frame.queueAgeNanos());
                 } else {
-                    dataLength = PcmStream.readFrameLength(stream, frameSize);
-                    if (dataLength == 0) continue;
-                    if (dataLength > buffer.length) buffer = new byte[dataLength];
-                    stream.readFully(buffer, 0, dataLength);
-                    receivedBytes.addAndGet(dataLength);
+                    int incoming = PcmStream.readFrameLength(stream, frameSize);
+                    length = incoming == 0 ? 0 : PcmStream.readNewest(stream, legacyBuffer, incoming);
+                    session.receivedBytes.addAndGet(incoming);
+                    legacyTrimBytes += incoming - length;
+                    session.lastFrameAt = SystemClock.elapsedRealtime();
+                    if (length == 0) continue;
+                    buffer = legacyBuffer;
                 }
-                music = httpServer;
-                if (music != null && music.getAudioPlayer().isPlaying()) continue;
-                if (wireChannelCount != channelCount) {
-                    dataLength = PcmStream.downmixToStereo(buffer, dataLength, wireChannelConfig);
-                }
-                PcmStream.writeFully(mAudioEngine, buffer, dataLength);
-                writtenBytes += dataLength;
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (now >= nextStats) {
-                    Log.i(TAG, "PCM progress: receivedBytes=" + receivedBytes.get()
-                            + " writtenBytes=" + writtenBytes + " peak=" + PcmStream.peak16(buffer, dataLength)
-                            + " droppedPackets=" + (queue == null ? 0 : queue.getDropped())
-                            + " mediaVolume=" + mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
-                    nextStats = now + 10000;
+
+                try {
+                    final int focus = session.focusState;
+                    if (session.closing.get() || focusGeneration != session.focusGeneration || focus == FOCUS_PAUSE)
+                        continue;
+                    music = httpServer;
+                    if (music != null && music.getAudioPlayer().isPlaying()) continue;
+                    if (wireChannels != channels) length = PcmStream.downmixToStereo(buffer, length, wireChannelConfig);
+                    if (focus == FOCUS_DUCK) attenuatePcm16(buffer, length);
+                    PcmStream.writeFully(engine, buffer, length);
+                    writtenBytes += length;
+
+                    long now = SystemClock.elapsedRealtime();
+                    if (now >= nextStats) {
+                        PcmPacketQueue.Stats stats = queue == null ? null : queue.snapshot();
+                        Log.i(TAG, "PCM progress: decodedBytes=" + session.receivedBytes.get() + " outputBytes=" +
+                                writtenBytes + " peak=" + PcmStream.peak16(buffer, length) +
+                                " maxQueueAgeMs=" + worstQueueAge / 1_000_000 +
+                                " queuePeakBytes=" + (stats == null ? 0 : stats.peakBytes) +
+                                " pressureDrops=" + (stats == null ? 0 : stats.droppedByPressure) +
+                                " expiredDrops=" + (stats == null ? 0 : stats.droppedByAge) +
+                                " pauseDrops=" + (stats == null ? 0 : stats.droppedForPause) +
+                                " legacyTrimBytes=" + legacyTrimBytes + " " + backendDiagnostics(engine));
+                        worstQueueAge = 0;
+                        nextStats = now + 10000;
+                    }
+                } finally {
+                    if (frame != null) queue.release(frame);
                 }
             }
-        } catch (Exception e) {
-            Log.e(TAG, "play audio error", e);
+        } catch (LinkageError | Exception e) {
+            if (!session.closing.get()) Log.w(TAG, "PCM playback ended", e);
         } finally {
-            activeTransportMode = -1;
+            session.close();
+            session.heartbeatOutput = null;
             if (queue != null) queue.close(null);
-            closeQuietly(closer);
             if (reader != null) reader.interrupt();
-            PlayerVisualizer.stopBase();
+            stopVisualizer(session);
             try {
-                inputStream.close();
-            } catch (Exception e) {
-                Log.e(TAG, "stop stream error: " + e);
+                if (engine != null) {
+                    backendStats = backendDiagnostics(engine);
+                    engine.stop();
+                }
+            } catch (LinkageError | RuntimeException e) {
+                Log.w(TAG, "Audio engine stop failed", e);
+            } finally {
+                if (engine != null) {
+                    try { engine.release(); }
+                    catch (LinkageError | RuntimeException e) { Log.w(TAG, "Audio engine release failed", e); }
+                }
             }
-            try {
-                closer.close();
-            } catch (Exception e) {
-                Log.e(TAG, "close audio socket error: " + e);
+            try { abandonAudioFocus(session); }
+            catch (RuntimeException e) { Log.w(TAG, "Audio focus cleanup failed", e); }
+            try { if (!destroyed) stopForeground(true); }
+            catch (RuntimeException e) { Log.w(TAG, "Foreground cleanup failed", e); }
+            try { mWakeLockManager.releaseWakeLock(); }
+            catch (RuntimeException e) { Log.w(TAG, "Wake lock cleanup failed", e); }
+            finally {
+                releasePlayer(session);
+                notifyMessage();
             }
-            stopAudio();
-            abandonAudioFocus();
-            stopSocketOutputStream();
-            stopForeground(true);
-            mWakeLockManager.releaseWakeLock();
-            setPlayerCloser(null);
-            setPlaying(false);
-            if (mListener != null) notifyMessage();
-            Log.i(TAG, "play audio ended: receivedBytes=" + receivedBytes.get() + " writtenBytes=" + writtenBytes);
+            Log.i(TAG, "PCM ended: decodedBytes=" + session.receivedBytes.get() + " outputBytes=" +
+                    writtenBytes + " dropped=" + (queue == null ? 0 : queue.getDropped()) + " " + backendStats);
         }
     }
 
-    private static void readRealtime(DataInputStream stream, PcmStream.Mode wireMode, int frameSize, int maximum,
-                                     PcmPacketQueue queue, java.util.concurrent.atomic.AtomicLong receivedBytes) {
-        byte[] packet = new byte[maximum];
+    private static void attenuatePcm16(byte[] pcm, int length) {
+        for (int i = 0; i + 1 < length; i += 2) {
+            int scaled = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)) / 4;
+            pcm[i] = (byte) scaled;
+            pcm[i + 1] = (byte) (scaled >> 8);
+        }
+    }
+
+    private static void readRealtime(DataInputStream stream, PcmStream.Mode wireMode, int frameSize,
+                                     int maximum, PcmPacketQueue queue, PlaybackSession session) {
         IOException failure = null;
         try (WirePcmDecoder decoder = new WirePcmDecoder(wireMode, frameSize, maximum)) {
-            while (!Thread.currentThread().isInterrupted()) {
-                int length = decoder.read(stream, packet);
-                if (length == 0) continue;
-                receivedBytes.addAndGet(length);
-                queue.offer(packet, length, System.nanoTime());
+            while (!session.closing.get() && !Thread.currentThread().isInterrupted()) {
+                PcmPacketQueue.Frame frame = queue.acquireForWrite();
+                if (frame == null) break;
+                boolean handedOff = false;
+                try {
+                    final int generation = session.focusGeneration;
+                    int length = decoder.read(stream, frame.bytes());
+                    session.lastFrameAt = SystemClock.elapsedRealtime();
+                    if (length == 0) continue;
+                    session.receivedBytes.addAndGet(length);
+                    if (!session.publish(queue, frame, length, generation)) queue.discardWriteForPause(frame);
+                    handedOff = true;
+                } finally {
+                    if (!handedOff) queue.cancelWrite(frame);
+                }
             }
         } catch (IOException e) {
             failure = e;
@@ -680,57 +833,40 @@ public class TcpService extends NotificationService {
         }
     }
 
-    private boolean requestAudioFocus() {
+    private boolean requestAudioFocus(PlaybackSession session) {
+        session.focusListener = change -> {
+            if (activeSession != session || session.closing.get()) return;
+            if (change == AudioManager.AUDIOFOCUS_LOSS) session.close();
+            else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) session.changeFocus(FOCUS_PAUSE);
+            else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) session.changeFocus(FOCUS_DUCK);
+            else if (change > 0) session.changeFocus(FOCUS_NORMAL);
+        };
         int result;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            session.focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                    .setOnAudioFocusChangeListener(focusListener, mHandler)
+                    .setOnAudioFocusChangeListener(session.focusListener, mHandler)
                     .build();
-            result = mAudioManager.requestAudioFocus(audioFocusRequest);
+            result = mAudioManager.requestAudioFocus(session.focusRequest);
         } else {
-            result = mAudioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
+            result = mAudioManager.requestAudioFocus(session.focusListener, AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN);
         }
-        Log.i(TAG, "audio focus request: " + result);
+        Log.i(TAG, "Audio focus request: " + result);
         return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }
 
-    private void abandonAudioFocus() {
+    private void abandonAudioFocus(PlaybackSession session) {
+        if (session.focusListener == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (audioFocusRequest != null) mAudioManager.abandonAudioFocusRequest(audioFocusRequest);
-            audioFocusRequest = null;
+            if (session.focusRequest != null) mAudioManager.abandonAudioFocusRequest(session.focusRequest);
         } else {
-            mAudioManager.abandonAudioFocus(focusListener);
+            mAudioManager.abandonAudioFocus(session.focusListener);
         }
     }
 
-    private void stopAudio(){
-        try {
-            if(mAudioEngine != null) {
-                try {
-                    mAudioEngine.stop();
-                } finally {
-                    mAudioEngine.release();
-                    mAudioEngine = null;
-                }
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "stop audio error: " + e);
-        }
-    }
-
-    private void stopSocketOutputStream(){
-        OutputStream output = mSocketOutputStream;
-        mSocketOutputStream = null;
-        try {
-            if (output != null) output.close();
-        } catch (Exception e) {
-            Log.e(TAG, "stop output stream error: " + e);
-        }
-    }
     private void createNotificationChannel(){
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             NotificationChannel serviceChannel = new NotificationChannel(
@@ -760,26 +896,31 @@ public class TcpService extends NotificationService {
                 .setContentTitle(getResources().getString(R.string.app_name))
                 .setContentText(getResources().getString(R.string.app_name))
                 .build();
-        if(ContextCompat.checkSelfPermission(
-                this, android.Manifest.permission.WAKE_LOCK) ==
-                PackageManager.PERMISSION_GRANTED) {
-            startForeground(NOTIFICATION_ID, mNotification);
-        }
+        startForeground(NOTIFICATION_ID, mNotification);
     }
     private void startBroadcastTimer(){
         broadcastTimer = new Timer("AudioShare-discovery");
         broadcastTimer.schedule(new TimerTask() {
             @Override
             public void run() {
-                if (getPlaying()) {
-                    try {
-                        OutputStream output = mSocketOutputStream;
-                        if (output != null) {
-                            output.write(new byte[1]);
-                            Log.i(TAG, "send heartbeat");
+                PlaybackSession session = activeSession;
+                if (session != null) {
+                    if (SystemClock.elapsedRealtime() - session.lastFrameAt >= session.idleMs) {
+                        Log.d(TAG, "Closing idle PCM session");
+                        session.close();
+                        return;
+                    }
+                    OutputStream output = session.heartbeatOutput;
+                    if (output != null && !session.closing.get()) {
+                        try {
+                            heartbeatWriter.execute(() -> {
+                                if (activeSession != session || session.closing.get()) return;
+                                try { output.write(0); }
+                                catch (IOException e) { session.close(); }
+                            });
+                        } catch (RejectedExecutionException ignored) {
+                            // One in-flight heartbeat is sufficient. Never block discovery on it.
                         }
-                    } catch (IOException e) {
-                        Log.e(TAG, "send heartbeat err: " + e);
                     }
                     return;
                 }

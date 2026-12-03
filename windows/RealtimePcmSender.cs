@@ -43,7 +43,7 @@ namespace AudioShare
             }
         }
 
-        internal static WirePcmMode[] Candidates(PcmModePreference preference, bool wirelessAdb, int sdk)
+        internal static WirePcmMode[] Candidates(PcmModePreference preference)
         {
             switch (preference)
             {
@@ -52,10 +52,9 @@ namespace AudioShare
                 case PcmModePreference.Lossless: return new[] { WirePcmMode.Lossless };
                 case PcmModePreference.LowBandwidth: return new[] { WirePcmMode.MuLaw };
                 default:
-                    // Only automatically use transparent codecs. G.711 is explicitly lossy.
-                    return wirelessAdb && (sdk == 0 || sdk >= 26)
-                        ? new[] { WirePcmMode.Lossless, WirePcmMode.Realtime, WirePcmMode.Legacy }
-                        : new[] { WirePcmMode.Realtime, WirePcmMode.Legacy };
+                    // Avoid paying Deflate encoder/decoder costs by default, including on Wi-Fi.
+                    // No evidence about bandwidth or phone CPU can be inferred from the API number alone.
+                    return new[] { WirePcmMode.Realtime, WirePcmMode.Legacy };
             }
         }
 

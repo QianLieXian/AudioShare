@@ -1,4 +1,4 @@
-using Microsoft.Toolkit.Uwp.Notifications;
+﻿using Microsoft.Toolkit.Uwp.Notifications;
 using NAudio.CoreAudioApi;
 using System;
 using System.Collections.Generic;
@@ -9,7 +9,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -30,7 +29,6 @@ namespace AudioShare
         private readonly Settings _settings = Settings.Load();
 
         private readonly Dispatcher _dispatcher;
-        private readonly DispatcherTimer _heartBeatTimer;
         private readonly DispatcherTimer _deviceTimer;
         private volatile bool _shutdown;
         private const int MaxLanDevices = 64;
@@ -40,13 +38,9 @@ namespace AudioShare
         {
             _dispatcher = Dispatcher.CurrentDispatcher;
             AudioManager.OnVolumeNotification += OnVolumeChanged;
+            AudioManager.CaptureBufferChanged += OnCaptureBufferChanged;
             ToastNotificationManagerCompat.OnActivated += OnToastActivated;
             _ = ListenForReceiversAsync();
-            _heartBeatTimer = new DispatcherTimer();
-            _heartBeatTimer.Tick += SendHeartbeat;
-            _heartBeatTimer.Interval = TimeSpan.FromSeconds(5);
-            _heartBeatTimer.IsEnabled = true;
-            _heartBeatTimer.Start();
             _deviceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             _deviceTimer.Tick += (sender, args) =>
             {
@@ -54,17 +48,6 @@ namespace AudioShare
                     _ = RefreshSpeakers();
             };
             _deviceTimer.Start();
-        }
-
-        private void SendHeartbeat(object sender, EventArgs e)
-        {
-            foreach (var item in Speakers)
-            {
-                if(item.Connected)
-                {
-                    item.SendHeartbeat();
-                }
-            }
         }
 
         private void OnToastActivated(ToastNotificationActivatedEventArgsCompat e)
@@ -97,11 +80,7 @@ namespace AudioShare
                 while (!_shutdown)
                 {
                     var result = await _udpListener.ReceiveAsync().ConfigureAwait(false);
-                    if (result.Buffer.Length > 26) continue;
-                    string message = Encoding.UTF8.GetString(result.Buffer);
-                    var fields = message.Split('@');
-                    if (fields.Length != 2 || fields[0] != "picapico-audio-share" ||
-                        !int.TryParse(fields[1], out int port) || port < 1 || port > 65535)
+                    if (!LanDiscoveryAnnouncement.TryReadAudioPort(result.Buffer, out int port))
                         continue;
                     await _dispatcher.InvokeAsync(() =>
                     {
@@ -118,6 +97,14 @@ namespace AudioShare
             {
                 if (!_shutdown) Logger.Error("Discovery stopped: " + ex.Message);
             }
+        }
+
+        private void OnCaptureBufferChanged(object sender, EventArgs e)
+        {
+            _ = _dispatcher.InvokeAsync(() =>
+            {
+                if (!_shutdown) OnPropertyChanged(nameof(CaptureLabel));
+            });
         }
 
         private void OnVolumeChanged(object sender, int volume)
@@ -155,6 +142,7 @@ namespace AudioShare
             OnPropertyChanged(nameof(ProtocolModes));
             OnPropertyChanged(nameof(ProtocolMode));
             OnPropertyChanged(nameof(ProtocolHint));
+            OnPropertyChanged(nameof(CaptureLabel));
         }
         public bool IsStartup
         {
@@ -180,6 +168,8 @@ namespace AudioShare
                 OnPropertyChanged(nameof(ConnectedCount));
                 OnPropertyChanged(nameof(Connected));
                 OnPropertyChanged(nameof(SessionLabel));
+                OnPropertyChanged(nameof(CaptureLabel));
+                OnPropertyChanged(nameof(HasProtocolPending));
                 OnPropertyChanged(nameof(UnConnected));
                 OnPropertyChanged(nameof(AudioEnabled));
             }
@@ -192,6 +182,7 @@ namespace AudioShare
             {
                 _connectingCount = value;
                 OnPropertyChanged(nameof(AudioEnabled));
+                OnPropertyChanged(nameof(ProtocolEditable));
                 OnPropertyChanged(nameof(SessionLabel));
             }
         }
@@ -314,13 +305,26 @@ namespace AudioShare
             get => ProtocolModes.FirstOrDefault(pair => pair.Key == SelectedProtocol);
             set
             {
-                if (string.IsNullOrEmpty(value.Value) || value.Key == SelectedProtocol) return;
+                if (!ProtocolEditable || string.IsNullOrEmpty(value.Value) || value.Key == SelectedProtocol) return;
                 _settings.ProtocolMode = value.Key;
                 _settings.PreferLegacyProtocol = value.Key == PcmModePreference.Legacy;
                 foreach (var speaker in Speakers) speaker.ModePreference = value.Key;
                 OnPropertyChanged(nameof(ProtocolMode));
                 OnPropertyChanged(nameof(ProtocolHint));
+                OnPropertyChanged(nameof(HasProtocolPending));
                 SaveSettings();
+            }
+        }
+
+        public bool ProtocolEditable => !_autoConnecting && _connectingCount == 0;
+        public bool HasProtocolPending => Speakers.Any(speaker =>
+            speaker.Connected && speaker.ActiveRequestedMode.HasValue && speaker.ActiveRequestedMode.Value != SelectedProtocol);
+        public string CaptureLabel
+        {
+            get
+            {
+                int requested = AudioManager.RequestedBufferMilliseconds;
+                return Connected && requested > 0 ? string.Format(Text("captureLive"), requested) : Text("captureStandby");
             }
         }
 
@@ -568,6 +572,7 @@ namespace AudioShare
             OnPropertyChanged(nameof(AutoConnectCaption));
             OnPropertyChanged(nameof(SessionLabel));
             OnPropertyChanged(nameof(AudioEnabled));
+            OnPropertyChanged(nameof(ProtocolEditable));
             OnPropertyChanged(nameof(CanConnectManually));
             CommandManager.InvalidateRequerySuggested();
             try
@@ -609,6 +614,7 @@ namespace AudioShare
                 OnPropertyChanged(nameof(AutoConnectCaption));
                 OnPropertyChanged(nameof(SessionLabel));
                 OnPropertyChanged(nameof(AudioEnabled));
+                OnPropertyChanged(nameof(ProtocolEditable));
                 OnPropertyChanged(nameof(CanConnectManually));
                 CommandManager.InvalidateRequerySuggested();
             }
@@ -664,11 +670,11 @@ namespace AudioShare
         {
             _shutdown = true;
             _deviceTimer.Stop();
-            _heartBeatTimer.Stop();
             _udpListener?.Close();
             _setConnectStatusCancel?.Cancel();
             _setConnectStatusCancel?.Dispose();
             AudioManager.OnVolumeNotification -= OnVolumeChanged;
+            AudioManager.CaptureBufferChanged -= OnCaptureBufferChanged;
             ToastNotificationManagerCompat.OnActivated -= OnToastActivated;
             foreach (var speaker in Speakers) speaker.Dispose();
             AudioManager.SetDevice(null, _settings.SampleRate);

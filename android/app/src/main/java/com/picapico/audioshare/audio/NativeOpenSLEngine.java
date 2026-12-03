@@ -1,45 +1,49 @@
 package com.picapico.audioshare.audio;
 
+import android.media.AudioFormat;
+
 public class NativeOpenSLEngine implements AudioOutputEngine {
     static {
         System.loadLibrary("audioshare-opensl");
     }
 
-    private long nativeHandle = 0L;
+    private final boolean lowLatency;
+    private long nativeHandle;
+
+    public NativeOpenSLEngine(boolean lowLatency) {
+        this.lowLatency = lowLatency;
+    }
 
     @Override
-    public boolean prepare(int sampleRate, int channelCount, int channelMask, int audioFormat, int bufferSize) {
-        if (nativeHandle == 0L) {
-            nativeHandle = nativeCreate();
-        }
+    public synchronized boolean prepare(int sampleRate, int channelCount, int channelMask, int audioFormat, int bufferSize) {
+        if (audioFormat != AudioFormat.ENCODING_PCM_16BIT) return false;
+        release();
+        nativeHandle = nativeCreate();
         if (nativeHandle == 0L) return false;
-        return nativeInit(nativeHandle, sampleRate, channelCount, channelMask);
+        if (nativeInit(nativeHandle, sampleRate, channelCount, channelMask, lowLatency)) return true;
+        release();
+        return false;
     }
 
     @Override
-    public void start() {
-        if (nativeHandle != 0L) {
-            if (!nativeStart(nativeHandle)) {
-                throw new IllegalStateException("OpenSL ES could not start playback");
-            }
+    public synchronized void start() {
+        if (nativeHandle == 0L || !nativeStart(nativeHandle)) {
+            throw new IllegalStateException("OpenSL ES could not start playback");
         }
     }
 
     @Override
-    public int write(byte[] buffer, int offset, int size) {
-        if (nativeHandle == 0L) return -1;
-        return nativeWrite(nativeHandle, buffer, offset, size);
+    public synchronized int write(byte[] buffer, int offset, int size) {
+        return nativeHandle == 0L ? -1 : nativeWrite(nativeHandle, buffer, offset, size);
     }
 
     @Override
-    public void stop() {
-        if (nativeHandle != 0L) {
-            nativeStop(nativeHandle);
-        }
+    public synchronized void stop() {
+        if (nativeHandle != 0L) nativeStop(nativeHandle);
     }
 
     @Override
-    public void release() {
+    public synchronized void release() {
         if (nativeHandle != 0L) {
             nativeRelease(nativeHandle);
             nativeHandle = 0L;
@@ -51,9 +55,20 @@ public class NativeOpenSLEngine implements AudioOutputEngine {
         return -1;
     }
 
+    @Override
+    public AudioApi actualBackend(AudioApi requested) {
+        return AudioApi.OPENSL;
+    }
+
+    @Override
+    public synchronized String diagnostics() {
+        return nativeHandle == 0L ? "backend=OpenSL_ES state=closed" : nativeDiagnostics(nativeHandle);
+    }
+
     private static native long nativeCreate();
 
-    private static native boolean nativeInit(long handle, int sampleRate, int channelCount, int channelMask);
+    private static native boolean nativeInit(long handle, int sampleRate, int channelCount, int channelMask,
+                                              boolean lowLatency);
 
     private static native boolean nativeStart(long handle);
 
@@ -62,4 +77,6 @@ public class NativeOpenSLEngine implements AudioOutputEngine {
     private static native void nativeStop(long handle);
 
     private static native void nativeRelease(long handle);
+
+    private static native String nativeDiagnostics(long handle);
 }

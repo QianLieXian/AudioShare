@@ -56,14 +56,22 @@ if (args.Length == 2 && args[0] == "--emit-fixtures")
     File.WriteAllBytes(Path.Combine(args[1], "deflate.pcm-wire"), v3Packet.Take(v3Length).ToArray());
     File.WriteAllBytes(Path.Combine(args[1], "mulaw.pcm-wire"), v4Packet.Take(v4Length).ToArray());
 }
-Check(PcmProtocol.Candidates(PcmModePreference.Auto, true, 33)
-    .SequenceEqual(new[]{WirePcmMode.Lossless, WirePcmMode.Realtime, WirePcmMode.Legacy}), "wireless auto order");
-Check(PcmProtocol.Candidates(PcmModePreference.Auto, true, 23)
-    .SequenceEqual(new[]{WirePcmMode.Realtime, WirePcmMode.Legacy}), "old Android auto order");
-Check(PcmProtocol.Candidates(PcmModePreference.Auto, false, 33)
-    .SequenceEqual(new[]{WirePcmMode.Realtime, WirePcmMode.Legacy}), "wired or LAN auto order");
-Check(PcmProtocol.Candidates(PcmModePreference.LowBandwidth, false, 21)
+Check(PcmProtocol.Candidates(PcmModePreference.Auto)
+    .SequenceEqual(new[]{WirePcmMode.Realtime, WirePcmMode.Legacy}), "Auto starts raw realtime before legacy without compression");
+Check(PcmProtocol.Candidates(PcmModePreference.Lossless)
+    .SequenceEqual(new[]{WirePcmMode.Lossless}), "explicit Deflate must not silently downgrade");
+Check(PcmProtocol.Candidates(PcmModePreference.LowBandwidth)
     .SequenceEqual(new[]{WirePcmMode.MuLaw}), "explicit G.711 must not silently downgrade");
+Check(PcmProtocol.Candidates(PcmModePreference.Realtime).SequenceEqual(new[]{WirePcmMode.Realtime}) &&
+      PcmProtocol.Candidates(PcmModePreference.Legacy).SequenceEqual(new[]{WirePcmMode.Legacy}),
+    "manual raw modes preserve the selected wire protocol");
+
+var captureAttempts = new List<int>();
+for (int ms = CaptureBufferPolicy.LowMilliseconds; ms > 0; ms = CaptureBufferPolicy.NextMilliseconds(ms))
+    captureAttempts.Add(ms);
+Check(captureAttempts.SequenceEqual(new[]{20, 45, 100}), "WASAPI capture retry increments buffer and stops at the compatibility ceiling");
+Check(CaptureBufferPolicy.NextMilliseconds(-1) == 20 && CaptureBufferPolicy.NextMilliseconds(150) == 0,
+    "capture fallback handles out-of-range requests without retry loops");
 
 Check(PcmProtocol.RealtimeCommand == 5 && PcmProtocol.RealtimeReady == 0xa2 && PcmProtocol.LegacyReady == 0,
     "wire constants changed");
@@ -127,7 +135,7 @@ using (var cts = new CancellationTokenSource())
     }
 }
 
-Console.WriteLine("PASS: PCM framing, Deflate/raw round-trip, G.711 golden vectors, Auto negotiation, latest-frame backpressure, 50ms burst, blocked-write timeout");
+Console.WriteLine("PASS: WASAPI buffer policy, PCM framing, Deflate/raw round-trip, G.711 golden vectors, Auto negotiation, latest-frame backpressure, 50ms burst, blocked-write timeout");
 
 sealed class BlockingRecorder : MemoryStream
 {

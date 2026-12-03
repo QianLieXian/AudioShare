@@ -11,8 +11,8 @@ public final class AudioOutputFactory {
     public static AudioOutputEngine create(AudioApi api, boolean preferLowLatency) {
         switch (api) {
             case OPENSL:
-                return new NativeOpenSLEngine();
-            case AAUDIO:
+                return new NativeOpenSLEngine(preferLowLatency);
+            case AUDIO_TRACK_LOW_LATENCY:
                 return new AudioTrackEngine(true);
             case AUDIO_TRACK:
             default:

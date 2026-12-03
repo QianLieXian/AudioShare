@@ -76,7 +76,7 @@
     <s:String x:Key="routeUsbHint">请使用支持数据传输的线缆，并在安卓确认 USB 调试授权。</s:String>
     <s:String x:Key="routeWifiHint">安卓 11 以上可在无线调试中配对；已启用传统 TCP ADB 的设备也可使用。</s:String>
     <s:String x:Key="routeLanHint">请在同一局域网打开安卓接收器。如未发现，可手动添加地址。</s:String>
-    <s:String x:Key="modeAutoHint">USB 和局域网优先实时 PCM；安卓 8 及以上的无线 ADB 先试无损，再回退实时或旧版。</s:String>
+    <s:String x:Key="modeAutoHint">自动模式先尝试实时 PCM，不兼容时再回退旧版。压缩协议需手动选择。</s:String>
     <s:String x:Key="modeLegacyHint">适合较旧的安卓接收端。</s:String>
     <s:String x:Key="modeRealtimeHint">优先保证低延迟，网络波动时允许丢弃积压。</s:String>
     <s:String x:Key="modeLosslessHint">Deflate 压缩保留原始 PCM 采样，需两端同时更新。</s:String>
@@ -86,4 +86,8 @@
     <s:String x:Key="stateIdle">待连接</s:String>
     <s:String x:Key="discoveryCompatibility">ADB 就绪：{0} · 待授权：{1} · 低于安卓 5.0：{2}。自动模式也可用局域网。</s:String>
     <s:String x:Key="discoveryProbing">正在检测安卓版本。</s:String>
+    <s:String x:Key="captureStandby">WASAPI 环回 · 连接后启动</s:String>
+    <s:String x:Key="captureLive">WASAPI 环回 · 请求缓冲 {0} ms（非总延迟）</s:String>
+    <s:String x:Key="activeProtocol">当前：</s:String>
+    <s:String x:Key="protocolPending">下次连接时应用，不影响当前播放。</s:String>
 </ResourceDictionary>

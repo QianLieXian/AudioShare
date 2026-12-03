@@ -76,7 +76,7 @@
     <s:String x:Key="routeUsbHint">Use a data-capable cable and approve USB debugging on Android.</s:String>
     <s:String x:Key="routeWifiHint">Pair Android 11+ in Wireless debugging. Previously authorized TCP ADB also works.</s:String>
     <s:String x:Key="routeLanHint">Open the Android receiver on the same network; add its address if it is not discovered.</s:String>
-    <s:String x:Key="modeAutoHint">USB and LAN prefer realtime; paired Wi-Fi ADB on Android 8+ tries lossless first, then realtime or legacy.</s:String>
+    <s:String x:Key="modeAutoHint">Auto tries realtime PCM first, then legacy PCM if needed. Compression is manual.</s:String>
     <s:String x:Key="modeLegacyHint">Use for older receiver builds.</s:String>
     <s:String x:Key="modeRealtimeHint">Prioritizes latency over uninterrupted playback.</s:String>
     <s:String x:Key="modeLosslessHint">Deflate-compressed PCM preserves the source samples; requires both updated clients.</s:String>
@@ -86,4 +86,8 @@
     <s:String x:Key="stateIdle">Idle</s:String>
     <s:String x:Key="discoveryCompatibility">{0} ADB ready · {1} need permission · {2} below Android 5.0. LAN remains available in Auto mode.</s:String>
     <s:String x:Key="discoveryProbing">SDK detection is in progress.</s:String>
+    <s:String x:Key="captureStandby">WASAPI loopback · starts on connect</s:String>
+    <s:String x:Key="captureLive">WASAPI loopback · {0} ms buffer requested (not total latency)</s:String>
+    <s:String x:Key="activeProtocol">Live:</s:String>
+    <s:String x:Key="protocolPending">Applies next time you connect. Current playback is unchanged.</s:String>
 </ResourceDictionary>

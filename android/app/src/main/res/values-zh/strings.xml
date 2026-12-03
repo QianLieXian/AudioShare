@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AudioShare</string>
+    <string name="app_name_test">AudioShare 测试版</string>
     <string name="title">AudioShare</string>
     <string name="connected">正在接收音频</string>
     <string name="unconnected">等待电脑连接</string>
@@ -10,7 +11,7 @@
     <string name="audio_api_label">音频输出</string>
     <string name="audio_api_audiotrack">AudioTrack</string>
     <string name="audio_api_opensl">OpenSL ES</string>
-    <string name="audio_api_aaudio">AudioTrack（低延迟）</string>
+    <string name="audio_api_audiotrack_low_latency">AudioTrack（请求低延迟）</string>
     <string name="audio_api_reconnect">输出 API 将在重新连接后生效。</string>
     <string name="receiver_status">接收状态</string>
     <string name="receiver_starting">正在启动接收器…</string>
@@ -21,7 +22,9 @@
     <string name="copy_lan_addresses">复制</string>
     <string name="lan_addresses_copied">已复制地址</string>
     <string name="app_version">v%1$s · Android API %2$d</string>
-    <string name="audio_output_hint">AudioTrack 适用于多数设备。修改后请重新连接。</string>
+    <string name="audio_output_hint">选择下次连接使用的音频输出。安卓可能仍走常规混音。</string>
+    <string name="audio_output_low_latency_active">AudioTrack（低延迟模式已启用）</string>
+    <string name="audio_output_active">当前正在使用：%1$s</string>
     <string name="web_control">网页音乐控制</string>
     <string name="web_control_starting">正在查找网页地址…</string>
     <string name="web_control_error">无法更改网页控制状态</string>

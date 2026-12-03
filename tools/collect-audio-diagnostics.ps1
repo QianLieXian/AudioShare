@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Serial,
     [string]$Adb = "adb",
+    [ValidateSet("com.picapico.audioshare.stable","com.picapico.audioshare.stable.debug","com.picapico.audioshare")]
+    [string]$Package = "com.picapico.audioshare.stable",
     [string]$OutputDirectory = ".\audio-diagnostics"
 )
 $ErrorActionPreference = "Stop"
@@ -14,8 +16,8 @@ Save-AdbOutput "model.txt" @("shell", "getprop", "ro.product.model")
 Save-AdbOutput "android.txt" @("shell", "getprop", "ro.build.version.release")
 Save-AdbOutput "sdk.txt" @("shell", "getprop", "ro.build.version.sdk")
 Save-AdbOutput "coloros.txt" @("shell", "getprop", "ro.build.version.opporom")
-Save-AdbOutput "package.txt" @("shell", "dumpsys", "package", "com.picapico.audioshare")
+Save-AdbOutput "package.txt" @("shell", "dumpsys", "package", $Package)
 Save-AdbOutput "audio.txt" @("shell", "dumpsys", "audio")
 Save-AdbOutput "audioflinger.txt" @("shell", "dumpsys", "media.audio_flinger")
 Save-AdbOutput "logcat.txt" @("logcat", "-d", "-v", "threadtime", "-t", "3000", "AudioShareService:V", "AudioTrackEngine:V", "AudioShareOpenSL:V", "AudioTrack:V", "AudioFlinger:V", "AudioPolicyManager:V", "AndroidRuntime:E", "*:S")
-Write-Output "Saved diagnostics to $targetDirectory"
+Write-Output "Saved diagnostics to $targetDirectory. Review device and app information before sharing the files."
