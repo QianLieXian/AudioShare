@@ -1,6 +1,8 @@
 package com.picapico.audioshare.audio;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -29,6 +31,13 @@ public class AudioBufferPolicyTest {
         assertEquals(32, AudioBufferPolicy.alignedWriteSize(32, 80, 16));
         assertEquals(0, AudioBufferPolicy.alignedWriteSize(31, 80, 16));
         assertEquals(0, AudioBufferPolicy.alignedWriteSize(Integer.MIN_VALUE, 80, 16));
+    }
+
+    @Test
+    public void onlyExplicitLowLatencyProfileRequestsFastAudioTrack() {
+        assertFalse(AudioOutputFactory.requestFastAudioTrack(AudioApi.AUDIO_TRACK));
+        assertFalse(AudioOutputFactory.requestFastAudioTrack(AudioApi.OPENSL));
+        assertTrue(AudioOutputFactory.requestFastAudioTrack(AudioApi.AUDIO_TRACK_LOW_LATENCY));
     }
 
     @Test

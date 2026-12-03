@@ -19,7 +19,7 @@ android {
         applicationId "com.picapico.audioshare.stable"
         minSdk 21
         targetSdk 35
-        versionCode 182
+        versionCode 183
         versionName "1.8.1"
         manifestPlaceholders = [appLabel: "@string/app_name"]
 

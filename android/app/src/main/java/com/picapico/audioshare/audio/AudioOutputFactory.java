@@ -9,14 +9,13 @@ public final class AudioOutputFactory {
     }
 
     public static AudioOutputEngine create(AudioApi api, boolean preferLowLatency) {
-        switch (api) {
-            case OPENSL:
-                return new NativeOpenSLEngine(preferLowLatency);
-            case AUDIO_TRACK_LOW_LATENCY:
-                return new AudioTrackEngine(true);
-            case AUDIO_TRACK:
-            default:
-                return new AudioTrackEngine(preferLowLatency);
-        }
+        if (api == AudioApi.OPENSL) return new NativeOpenSLEngine(preferLowLatency);
+        return new AudioTrackEngine(requestFastAudioTrack(api));
+    }
+
+    // Wire protocol and AudioTrack mode are separate choices. In particular a raw
+    // realtime connection must not silently turn standard AudioTrack into fast mode.
+    static boolean requestFastAudioTrack(AudioApi api) {
+        return api == AudioApi.AUDIO_TRACK_LOW_LATENCY;
     }
 }
