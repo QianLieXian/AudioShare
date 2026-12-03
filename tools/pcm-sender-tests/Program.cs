@@ -135,7 +135,42 @@ using (var cts = new CancellationTokenSource())
     }
 }
 
-Console.WriteLine("PASS: WASAPI buffer policy, PCM framing, Deflate/raw round-trip, G.711 golden vectors, Auto negotiation, latest-frame backpressure, 50ms burst, blocked-write timeout");
+// Exercise the real Windows peer reader for EOF, compatibility, and a modern stalled peer.
+using (var empty = new MemoryStream())
+    await PeerReadWatchdog.DrainAsync(empty, TimeSpan.FromMilliseconds(50), CancellationToken.None);
+foreach (int first in new[]{-1, 1})
+{
+    using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+    using var scripted = new ScriptedPeerReads(first, cancel.Token);
+    try
+    {
+        await PeerReadWatchdog.DrainAsync(scripted, TimeSpan.FromMilliseconds(50), cancel.Token);
+        throw new InvalidOperationException("watchdog/cancellation expected");
+    }
+    catch (OperationCanceledException) when (first < 0)
+    {
+        Check(scripted.ReadCount == 1, "a heartbeat-less prior peer is not timed out before the explicit cancel");
+    }
+    catch (TimeoutException) when (first > 0)
+    {
+        Check(scripted.ReadCount == 2, "modern receiver times out once a heartbeat has been seen and later stops");
+    }
+}
+using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(150)))
+using (var legacy = new ScriptedPeerReads(1, cancel.Token))
+{
+    try
+    {
+        await PeerReadWatchdog.DrainAsync(legacy, TimeSpan.Zero, cancel.Token);
+        throw new InvalidOperationException("legacy task must stay pending until cancelled");
+    }
+    catch (OperationCanceledException)
+    {
+        Check(legacy.ReadCount == 2, "legacy stays compatible even after a byte then a silent period");
+    }
+}
+
+Console.WriteLine("PASS: conditional receiver heartbeat watchdog, WASAPI buffer policy, PCM framing, Deflate/raw round-trip, G.711 golden vectors, Auto negotiation, latest-frame backpressure, 50ms burst, blocked-write timeout");
 
 sealed class BlockingRecorder : MemoryStream
 {
@@ -170,5 +205,32 @@ sealed class BurstRecorder : MemoryStream
         PayloadBytes += count - 4;
         if (PayloadBytes >= 9600) BurstWritten.TrySetResult();
         return Task.CompletedTask;
+    }
+}
+
+
+sealed class ScriptedPeerReads : MemoryStream
+{
+    private readonly int first;
+    private readonly CancellationToken stop;
+    public int ReadCount { get; private set; }
+
+    public ScriptedPeerReads(int first, CancellationToken stop)
+    {
+        this.first = first;
+        this.stop = stop;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+    {
+        ReadCount++;
+        if (ReadCount == 1 && first > 0) return Task.FromResult(first);
+        return WaitForCancellation();
+
+        async Task<int> WaitForCancellation()
+        {
+            await Task.Delay(Timeout.Infinite, stop);
+            return 0;
+        }
     }
 }

@@ -110,7 +110,8 @@ namespace AudioShare
         public bool IdReadOnly => _isUSB || _connectStatus != ConnectStatus.UnConnected;
         public bool RemoveVisible => !_isUSB;
         public bool ChannelEnabled => _connectStatus == ConnectStatus.UnConnected;
-        public bool ConnectEnabled => _channel != AudioChannel.None;
+        public bool ConnectEnabled => !_disposed && _channel != AudioChannel.None &&
+            _connectStatus == ConnectStatus.UnConnected && connectGate.CurrentCount > 0;
         private ConnectStatus _connectStatus = ConnectStatus.UnConnected;
         public bool Connected => _connectStatus == ConnectStatus.Connected;
         public bool Connecting => _connectStatus == ConnectStatus.Connecting;
@@ -163,6 +164,7 @@ namespace AudioShare
             OnPropertyChanged(nameof(IdReadOnly));
             OnPropertyChanged(nameof(RemoveVisible));
             OnPropertyChanged(nameof(ChannelEnabled));
+            OnPropertyChanged(nameof(ConnectEnabled));
             if (toast && connectStatus == ConnectStatus.UnConnected && !_disposed)
             {
                 try
@@ -254,7 +256,7 @@ namespace AudioShare
                 if (!AudioManager.StartCapture()) throw new IOException("Windows audio capture failed to start");
                 ActiveRequestedMode = requestedMode;
                 SetConnectStatus(ConnectStatus.Connected);
-                _ = MonitorSession(sessionClient, frameSender, lifetime);
+                _ = MonitorSession(sessionClient, frameSender, lifetime, negotiatedMode);
             }
             catch (OperationCanceledException) { await DisConnect(); }
             catch (Exception ex)
@@ -266,6 +268,8 @@ namespace AudioShare
             {
                 if (!ReferenceEquals(connectionCancellation, lifetime)) lifetime.Dispose();
                 connectGate.Release();
+                OnPropertyChanged(nameof(ConnectEnabled));
+                System.Windows.Input.CommandManager.InvalidateRequerySuggested();
             }
         }
 
@@ -322,13 +326,13 @@ namespace AudioShare
             return false;
         }
 
-        private async Task MonitorSession(TcpClient client, RealtimePcmSender frameSender, CancellationTokenSource lifetime)
+        private async Task MonitorSession(TcpClient client, RealtimePcmSender frameSender, CancellationTokenSource lifetime, WirePcmMode mode)
         {
             var token = lifetime.Token;
             // Deflate and G.711 run on the transport worker even when the first
             // capture arrives before the sender has entered its asynchronous wait.
             Task send = Task.Run(() => frameSender.Run());
-            Task read = DrainPeer(client, token);
+            Task read = DrainPeer(client, mode, token);
             try
             {
                 // Reading the status stream also detects receiver closure when capture is silent.
@@ -345,11 +349,11 @@ namespace AudioShare
             }
         }
 
-        private static async Task DrainPeer(TcpClient client, CancellationToken token)
+        private static async Task DrainPeer(TcpClient client, WirePcmMode mode, CancellationToken token)
         {
-            var buffer = new byte[32];
-            var stream = client.GetStream();
-            while (await stream.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false) != 0) { }
+            await PeerReadWatchdog.DrainAsync(client.GetStream(),
+                mode == WirePcmMode.Legacy ? TimeSpan.Zero : PeerReadWatchdog.ModernHeartbeatTimeout, token)
+                .ConfigureAwait(false);
         }
 
         private void OnAudioStoped(object source, EventArgs args) => _ = DisConnect();
@@ -492,7 +496,7 @@ namespace AudioShare
 
         private bool CanConnect(object sender)
         {
-            return true;
+            return ConnectEnabled;
         }
         private bool CanDisConnect(object sender)
         {

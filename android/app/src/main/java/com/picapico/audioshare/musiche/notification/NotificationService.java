@@ -26,8 +26,10 @@ import com.picapico.audioshare.R;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.net.URLConnection;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class NotificationService extends Service {
     public static int NOTIFICATION_ID = 1;
@@ -49,7 +51,9 @@ public class NotificationService extends Service {
 //    private PendingIntent mPendingLover;
     private androidx.core.app.NotificationCompat.Builder mNotificationBuilder;
     private MediaSessionCompat mMediaSession ;
-    private Notification mNotification ;
+    private Notification mNotification;
+    private long webNotificationGeneration;
+    private boolean notificationDestroyed;
 
     @Override
     public void onCreate() {
@@ -100,13 +104,13 @@ public class NotificationService extends Service {
         mPendingPlay = PendingIntent.getBroadcast(this, 2, playIntent, flag);
         Intent nextIntent = new Intent(this, NotificationReceiver.class);
         nextIntent.setAction(NotificationActions.ACTION_NEXT);
-        mPendingNext = PendingIntent.getBroadcast(this, 3, nextIntent, PendingIntent.FLAG_IMMUTABLE);
+        mPendingNext = PendingIntent.getBroadcast(this, 3, nextIntent, flag);
         Intent loverIntent = new Intent(this, NotificationReceiver.class);
         loverIntent.setAction(NotificationActions.ACTION_LOVER);
 //        mPendingLover = PendingIntent.getBroadcast(this, 4, loverIntent, PendingIntent.FLAG_IMMUTABLE);
         mNotificationBuilder  = new androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
                 .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
-                        .setShowActionsInCompactView(0, 1, 2, 3)
+                        .setShowActionsInCompactView(0, 1, 2)
                         .setShowCancelButton(false)
                         .setMediaSession(mMediaSession.getSessionToken()))
                 .setContentIntent(pendingInfo)
@@ -118,8 +122,19 @@ public class NotificationService extends Service {
     private String mLastArtWork = "";
     private Bitmap mLargeIcon;
     private Bitmap mDefaultLargeIcon;
-    private void updateNotification(String title, String artist, String album, boolean playing, boolean lover, int position, int duration, Bitmap largeIcon){
+    // Foreground ownership changes in the subclass use this same service monitor.
+    protected boolean webMayUpdateNotification() { return true; }
 
+    protected final synchronized void invalidateWebNotification() {
+        webNotificationGeneration++;
+    }
+
+    private boolean canPublishWebNotification() {
+        return !notificationDestroyed && webMayUpdateNotification();
+    }
+
+    private synchronized void updateNotification(String title, String artist, String album, boolean playing, boolean lover, int position, int duration, Bitmap largeIcon){
+        if (!canPublishWebNotification()) return;
         if (mNotification == null) {
             initNotification();
         }
@@ -177,39 +192,56 @@ public class NotificationService extends Service {
                 .build());
     }
 
-    public void setMetaData(boolean playing, int position){
-        updateMediaPosition(playing, position);
+    public synchronized void setMetaData(boolean playing, int position) {
+        if (canPublishWebNotification()) updateMediaPosition(playing, position);
     }
-    public void setMetaData(String title, String artist, String album, String artwork, boolean lover, boolean playing, int position, int duration) {
-        if(title == null || title.isEmpty()){
+
+    public synchronized void setMetaData(String title, String artist, String album, String artwork,
+                                         boolean lover, boolean playing, int position, int duration) {
+        if (!canPublishWebNotification()) return;
+        final long generation = ++webNotificationGeneration;
+        if (title == null || title.isEmpty()) {
             updateMediaPosition(playing, position);
-        }else {
-            if (artwork.equals(mLastArtWork) && mLargeIcon != null) {
-                updateNotification(title, artist, album, playing, lover, position, duration, mLargeIcon);
-            }else {
-                mExecutorService.execute(() -> {
-                    Bitmap largeIcon;
-                    try {
-                        URL url = new URL(artwork);
-                        InputStream inputStream = url.openStream();
-                        largeIcon = BitmapFactory.decodeStream(inputStream);
-                    } catch (IOException e) {
-                        if(mDefaultLargeIcon == null) {
-                            mDefaultLargeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
-                        }
-                        largeIcon = mDefaultLargeIcon;
+            return;
+        }
+        final String art = artwork == null ? "" : artwork;
+        if (art.equals(mLastArtWork) && mLargeIcon != null) {
+            updateNotification(title, artist, album, playing, lover, position, duration, mLargeIcon);
+            return;
+        }
+        try {
+            mExecutorService.execute(() -> {
+                synchronized (NotificationService.this) {
+                    if (generation != webNotificationGeneration || !canPublishWebNotification()) return;
+                }
+                Bitmap largeIcon = null;
+                try {
+                    URLConnection connection = new URL(art).openConnection();
+                    connection.setConnectTimeout(4_000);
+                    connection.setReadTimeout(4_000);
+                    try (InputStream stream = connection.getInputStream()) {
+                        largeIcon = BitmapFactory.decodeStream(stream);
                     }
-                    Bitmap finalLargeIcon = largeIcon;
-                    mHandler.post(() -> {
-                        mLastArtWork = artwork;
-                        if(mLargeIcon != null && !mLargeIcon.equals(mDefaultLargeIcon)) {
-                            mLargeIcon.recycle();
-                        }
+                } catch (IOException ignored) {
+                }
+                if (largeIcon == null) {
+                    if (mDefaultLargeIcon == null) {
+                        mDefaultLargeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+                    }
+                    largeIcon = mDefaultLargeIcon;
+                }
+                Bitmap finalLargeIcon = largeIcon;
+                mHandler.post(() -> {
+                    synchronized (NotificationService.this) {
+                        if (generation != webNotificationGeneration || !canPublishWebNotification()) return;
+                        mLastArtWork = art;
                         mLargeIcon = finalLargeIcon;
                         updateNotification(title, artist, album, playing, lover, position, duration, mLargeIcon);
-                    });
+                    }
                 });
-            }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The service may shut down while an old media callback is still queued.
         }
     }
 
@@ -220,6 +252,12 @@ public class NotificationService extends Service {
 
     @Override
     public void onDestroy() {
+        synchronized (this) {
+            notificationDestroyed = true;
+            invalidateWebNotification();
+        }
+        mExecutorService.shutdownNow();
+        mHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 

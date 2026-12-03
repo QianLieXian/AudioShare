@@ -24,6 +24,7 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
     private final Runnable updateProgressAction;
     private final int sessionId;
     private Listener mediaChangedListener;
+    private boolean released;
     private boolean playing = false;
     private int position = 0;
     private int duration = 0;
@@ -49,7 +50,7 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
     @Override
     public void play() {
         if(isPlaying()) return;
-        handler.post(() -> {
+        postIfOpen(() -> {
             try {
                 mediaPlayer.play();
                 setPlaying(true);
@@ -61,7 +62,7 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
 
     @Override
     public void play(String url) {
-        handler.post(() -> {
+        postIfOpen(() -> {
             try {
                 mediaPlayer.stop();
                 Log.i(TAG, "play url " + url);
@@ -79,28 +80,57 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
     @Override
     public void pause() {
         setPlaying(false);
-        handler.post(() -> {
+        postIfOpen(() -> {
             try{
-                if(!mediaPlayer.isPlaying()) return;
                 mediaPlayer.pause();
             }catch (Exception ignore){}
         });
     }
 
     @Override
+    public synchronized void release() {
+        if (released) return;
+        released = true;
+        playing = false;
+        handler.removeCallbacksAndMessages(null);
+        Runnable teardown = () -> {
+            mediaChangedListener = null;
+            try {
+                mediaPlayer.removeListener(this);
+                mediaPlayer.release();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Failed to release web player", e);
+            }
+        };
+        if (Looper.myLooper() == handler.getLooper()) teardown.run();
+        else handler.post(teardown);
+    }
+
+    private synchronized boolean isReleased() {
+        return released;
+    }
+
+    private synchronized void postIfOpen(Runnable action) {
+        if (released) return;
+        handler.post(() -> {
+            if (!isReleased()) action.run();
+        });
+    }
+
+    @Override
     public void seekTo(int position) {
-        handler.post(() -> mediaPlayer.seekTo(position));
+        postIfOpen(() -> mediaPlayer.seekTo(position));
     }
 
     @OptIn(markerClass = UnstableApi.class) @Override
     public void setSeekDiscontinuity(boolean discontinuity){
-        handler.post(() -> mediaPlayer.setSeekParameters(
+        postIfOpen(() -> mediaPlayer.setSeekParameters(
                 discontinuity ? SeekParameters.NEXT_SYNC : SeekParameters.DEFAULT));
     }
 
     @Override
     public void setVolume(int volume) {
-        handler.post(() -> mediaPlayer.setVolume(volume));
+        postIfOpen(() -> mediaPlayer.setVolume(volume));
     }
 
     @Override
@@ -120,7 +150,7 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
 
     @Override
     public void getRealtimePosition(RealtimePositionCallback callback) {
-        handler.post(() -> {
+        postIfOpen(() -> {
             position = (int) mediaPlayer.getCurrentPosition();
             callback.onPosition(position);
         });
@@ -131,7 +161,7 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
         return playing;
     }
     private synchronized void setPlaying(boolean playing) {
-        this.playing = playing;
+        if (!released) this.playing = playing;
     }
 
     //region ExoPlayer listener
@@ -171,14 +201,15 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
         }
     }
     private void updateProgress(){
+        if (isReleased()) return;
         handler.removeCallbacks(updateProgressAction);
         position = (int) mediaPlayer.getCurrentPosition();
         setPlaying(mediaPlayer.isPlaying());
         if(mediaChangedListener != null){
             mediaChangedListener.onPositionChanged(isPlaying(), position, duration);
         }
-        if(isPlaying()){
-            handler.postDelayed(updateProgressAction, 500);
+        synchronized (this) {
+            if (!released && playing) handler.postDelayed(updateProgressAction, 500);
         }
     }
     //endregion

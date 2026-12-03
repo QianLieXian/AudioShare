@@ -1,4 +1,4 @@
-using Microsoft.VisualBasic;
+﻿using Microsoft.VisualBasic;
 using SharpAdbClient;
 using System;
 using System.Collections.Generic;
@@ -172,24 +172,42 @@ namespace AudioShare
 
         public static string FindAdbPath()
         {
-            List<string> pathDirectories = new List<string> { AppContext.BaseDirectory };
-            pathDirectories.AddRange((Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(';').Where(p => !string.IsNullOrWhiteSpace(p)));
-            var mainModule = Process.GetCurrentProcess()?.MainModule;
-            if (mainModule != null)
+            var pathDirectories = new List<string>();
+            // A fully self-extracting bundle may use a different AppContext
+            // base directory. Prefer the ADB shipped beside the executable.
+            string executablePath = GetProcessExecutablePath();
+            if (!string.IsNullOrWhiteSpace(executablePath))
             {
-                pathDirectories.Add(Path.GetDirectoryName(mainModule.FileName));
+                string executableDirectory = Path.GetDirectoryName(executablePath);
+                if (!string.IsNullOrWhiteSpace(executableDirectory)) pathDirectories.Add(executableDirectory);
             }
+            pathDirectories.Add(AppContext.BaseDirectory);
+            pathDirectories.AddRange((Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+                .Split(';').Select(p => p.Trim().Trim('"')).Where(p => !string.IsNullOrWhiteSpace(p)));
             foreach (string directory in pathDirectories)
             {
-                string adbPath = Path.Combine(directory, "adb.exe");
-                if (File.Exists(adbPath))
+                try
                 {
-
-                    return adbPath;
+                    string adbPath = Path.Combine(directory, "adb.exe");
+                    if (File.Exists(adbPath)) return adbPath;
                 }
+                catch (ArgumentException) { /* Ignore malformed user PATH entries. */ }
             }
-
             return null;
+        }
+
+        private static string GetProcessExecutablePath()
+        {
+            try
+            {
+                using (var process = Process.GetCurrentProcess())
+                    return process.MainModule?.FileName;
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug("Could not resolve executable path: " + ex.Message);
+                return null;
+            }
         }
 
         public static async Task EnsureAdb(string adbPath)
@@ -198,21 +216,33 @@ namespace AudioShare
             await RunCommandAsync(adbPath, "devices");
         }
 
-        public static ImageSource AppIcon
-        {
-            get
-            {
-                Icon appIcon = Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location);
-                if (appIcon != null)
-                {
-                    return Imaging.CreateBitmapSourceFromHIcon(
-                        appIcon.Handle,
-                        Int32Rect.Empty,
-                        BitmapSizeOptions.FromEmptyOptions());
-                }
+        private static readonly Lazy<ImageSource> _appIcon = new Lazy<ImageSource>(LoadAppIcon);
 
-                return null;
+        public static ImageSource AppIcon => _appIcon.Value;
+
+        private static ImageSource LoadAppIcon()
+        {
+            try
+            {
+                // Assembly.Location is empty for the modern, single-file release.
+                string path = GetProcessExecutablePath();
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    using (var icon = Icon.ExtractAssociatedIcon(path))
+                    {
+                        if (icon != null) return ImageFromIcon(icon);
+                    }
+                }
             }
+            catch (Exception ex) { Logger.Debug("Could not load executable icon: " + ex.Message); }
+            return ImageFromIcon(SystemIcons.Application);
+        }
+
+        private static ImageSource ImageFromIcon(Icon icon)
+        {
+            var bitmap = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            bitmap.Freeze();
+            return bitmap;
         }
 
         public static bool IsAcrylicSupported => IsWindowsNT && OSVersion >= new Version(10, 0) && OSVersion < new Version(10, 0, 22523);

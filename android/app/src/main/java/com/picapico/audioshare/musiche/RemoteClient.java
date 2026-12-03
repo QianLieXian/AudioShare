@@ -10,7 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class RemoteClient {
-    private WebSocket webSocket;
+    private volatile WebSocket webSocket;
     private String address;
     private int port;
     private String name;
@@ -50,15 +50,23 @@ public class RemoteClient {
     }
 
     public void send(RemoteMessage message){
-        if(webSocket != null && channel != AudioPlayer.ChannelTypeNone) {
-            webSocket.send(message.toJson());
+        WebSocket socket = webSocket;
+        if(socket != null && channel != AudioPlayer.ChannelTypeNone) {
+            socket.send(message.toJson());
         }
     }
 
     public void send(String message){
-        if(webSocket != null && channel != AudioPlayer.ChannelTypeNone) {
-            webSocket.send(message);
+        WebSocket socket = webSocket;
+        if(socket != null && channel != AudioPlayer.ChannelTypeNone) {
+            socket.send(message);
         }
+    }
+
+    public void close() {
+        WebSocket socket = webSocket;
+        webSocket = null;
+        if (socket != null) socket.close();
     }
 
     private RemoteClient(){

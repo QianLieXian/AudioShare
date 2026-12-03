@@ -10,6 +10,12 @@
 
 The signed Android APK uses `com.picapico.audioshare.stable`. It installs alongside old versions, but only one receiver should run because listeners share ports. Initial settings do not migrate automatically. Disable the original receiver before starting the new one. Do not expose any receiver port to the internet.
 
+## Stable release gate
+
+- Keep Android, Windows x64 (including ADB and the .NET runtime) and legacy Windows packages on the same reviewed Git commit. Extract the resulting ZIP and confirm its executables are the files built from that commit.
+- Before creating a stable tag, compare the package ID, version code and signing certificate of the new APK against the previous stable APK with `aapt dump badging` and `apksigner verify --print-certs`. A same-package update must have a higher version code and a compatible signer. If the signing key is unavailable, do not re-sign under the same package ID or substitute the debug APK. An explicitly approved new ID installs separately and does not migrate application settings.
+- Publish checksums with the matching binary assets and verify the downloaded files from the public release. The Git tag alone does not mean the binaries are published.
+
 ## Route and protocol matrix
 
 - **USB ADB:** data-capable cable plus explicit authorization. A charge-only cable will not expose a wired ADB device. No changes to debugging permissions are made by AudioShare.
@@ -30,3 +36,16 @@ For end-to-end latency record a reference click from the PC and the phone output
 - Change one variable at a time: AudioTrack vs OpenSL ES vs AudioTrack requesting low latency on the same route, then USB ADB vs wireless ADB vs direct LAN with the same backend. Include reconnect, a minute of continuous playback, and resume after an interruption.
 - Run `tools/collect-audio-diagnostics.ps1` against the matching Android package after the comparison. The Android queue and AudioTrack counters observe stages in the receiver; a WASAPI buffer request is not a latency measurement. Neither can see time spent before network receipt or end-to-end speaker latency.
 - Compare Android 5.0/API 21 legacy compatibility, Android 8+ performance-mode fallback, and Android 15+ audio focus. Try notification audio, phone calls, background/foreground transitions, and switching audio route both with and without an active stream. Look for missing audio, playback lag growth, incorrect active labels, partial writes, or an old stream that does not close.
+
+### Receiver task-removal regression (Android)
+
+On a test device, keep an audible PCM stream running (one sender only). Swipe
+the AudioShare task away in Recents without force-stopping the app. The stream
+and its AudioShare foreground notification should both remain active. Verify
+the service with `adb shell dumpsys activity services com.picapico.audioshare.stable`
+and look for `isForeground=true`; use the installed application's package ID
+if it is not the stable APK. Then disconnect the sender: the notification
+should disappear and the service should no longer be foreground. Repeat the
+swipe with no PCM session: it must not promote the idle listener or leave a
+PCM notification behind. A device vendor may stop the service independently;
+record that behavior separately from app lifecycle failures.

@@ -21,6 +21,7 @@ public interface IMediaPlayer {
     void play();
     void play(String url);
     void pause();
+    void release();
     void setSeekDiscontinuity(boolean discontinuity);
     void seekTo(int position);
     void setVolume(int volume);

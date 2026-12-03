@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../windows/RealtimePcmSender.cs" Link="RealtimePcmSender.cs" />
+    <Compile Include="../../windows/PeerReadWatchdog.cs" Link="PeerReadWatchdog.cs" />
     <Compile Include="../../windows/CaptureBufferPolicy.cs" Link="CaptureBufferPolicy.cs" />
   </ItemGroup>
 </Project>

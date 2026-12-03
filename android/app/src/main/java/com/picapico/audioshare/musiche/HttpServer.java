@@ -10,6 +10,7 @@ import android.os.Build;
 import android.util.Log;
 
 import com.koushikdutta.async.AsyncNetworkSocket;
+import com.koushikdutta.async.AsyncServerSocket;
 import com.koushikdutta.async.ByteBufferList;
 import com.koushikdutta.async.http.AsyncHttpClient;
 import com.koushikdutta.async.http.AsyncHttpResponse;
@@ -36,6 +37,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class HttpServer implements AudioPlayer.OnChangedListener {
     private static final String TAG = "AudioShareHttpServer";
@@ -46,7 +49,9 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     AudioPlayer mAudioPlayer;
     List<WebSocket> mWebClients = new ArrayList<>();
     final Object mWebClientsLock = new Object();
-    Map<String, RemoteClient> mRemoteClients = new HashMap<>();
+    final ConcurrentHashMap<String, RemoteClient> mRemoteClients = new ConcurrentHashMap<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Object timerLock = new Object();
     BroadcastReceiver mBroadcastReceiver;
     SharedPreferences mPreferences;
     AssetManager mAssetManager;
@@ -92,38 +97,77 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     //endregion
 
     //region Public Methods
-    public HttpServer start(){
-        stop();
+    public HttpServer start() {
+        if (closed.get()) throw new IllegalStateException("Web controls already stopped");
+        if (mServer != null) return this;
         try {
-            mServer = new AsyncHttpServer(){
+            mServer = new AsyncHttpServer() {
                 @Override
                 public boolean onRequest(AsyncHttpServerRequest request, AsyncHttpServerResponse response) {
                     return onClientRequest(request, response);
                 }
             };
-            mServer.listen(mServerPort);
+            // Register routes and verify the resulting socket before advertising the port.
             initHandler();
-            Log.i(TAG, "start http server on: " + mServer);
-        }catch (Exception e){
-            Log.e(TAG, "start http server error: ", e);
+            AsyncServerSocket listener = mServer.listen(mServerPort);
+            if (listener == null || listener.getLocalPort() != mServerPort) {
+                throw new IllegalStateException("Could not bind web controls port " + mServerPort);
+            }
+            initBroadcastReceiver();
+            Log.i(TAG, "Web controls listening on " + mServerPort);
+            return this;
+        } catch (RuntimeException e) {
+            stop();
+            throw e;
         }
-        initBroadcastReceiver();
-        return this;
     }
-    public void stop(){
-        if(mServer == null) return;
-        try {
-            mServer.stop();
-            mAudioPlayer.pause();
-        }catch (Exception e){
-            Log.e(TAG, "stop server error");
+
+    public void stop() {
+        if (!closed.compareAndSet(false, true)) return;
+        synchronized (timerLock) {
+            if (delayPauseTimer != null) delayPauseTimer.cancel();
+            delayPauseTimer = null;
         }
-        if(mBroadcastReceiver != null) {
+        if (mBroadcastReceiver != null) {
             mBroadcastReceiver.stop();
             mBroadcastReceiver = null;
         }
-        mServer = null;
+        if (mServer != null) {
+            try {
+                mServer.stop();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Web listener teardown failed", e);
+            }
+            mServer = null;
+        }
+
+        List<WebSocket> localClients;
+        synchronized (mWebClientsLock) {
+            localClients = new ArrayList<>(mWebClients);
+            mWebClients.clear();
+        }
+        for (WebSocket client : localClients) closeWebSocket(client);
+        // The stopped flag prevents newly connected clients from being retained.
+        List<RemoteClient> remoteClients = new ArrayList<>(mRemoteClients.values());
+        mRemoteClients.clear();
+        for (RemoteClient client : remoteClients) {
+            try { client.close(); } catch (RuntimeException e) {
+                Log.d(TAG, "Remote WebSocket already closed", e);
+            }
+        }
+        try {
+            mAudioPlayer.release();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Web player teardown failed", e);
+        }
     }
+
+    private static void closeWebSocket(WebSocket webSocket) {
+        try { webSocket.close(); } catch (RuntimeException e) {
+            Log.d(TAG, "WebSocket already closed", e);
+        }
+    }
+
     public static String getMarketingName() {
         try {
             @SuppressLint("PrivateApi") Class<?> systemPropertiesClass = Class.forName("android.os.SystemProperties");
@@ -151,6 +195,7 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     private boolean isPositionSynchronized = false;
     private boolean isPositionSynchronizing = false;
     private void onRemoteServerMessage(String message, String address){
+        if (closed.get()) return;
         if (BuildConfig.DEBUG) Log.d(TAG, "receive remote server message: " + message);
         RemoteMessage msg = RemoteMessage.of(message);
         if(msg == null) return;
@@ -193,7 +238,7 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     }
 
     private void onRemoteServerReceived(String hostname, String port){
-        if(mRemoteClients.containsKey(hostname)) return;
+        if (closed.get() || mRemoteClients.containsKey(hostname)) return;
         String url = String.format("http://%s:%s/sws", hostname, port);
         AsyncHttpClient.getDefaultInstance().websocket(url, (String) null, (e, webSocket) -> {
             if (e != null) {
@@ -205,17 +250,26 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     }
 
     private void onRemoteServerSocket(WebSocket webSocket){
+        if (closed.get()) {
+            closeWebSocket(webSocket);
+            return;
+        }
         try{
             AsyncNetworkSocket socket = (AsyncNetworkSocket) webSocket.getSocket();
             String address = socket.getRemoteAddress().getHostString();
-            if(mRemoteClients.containsKey(address)) {
-                webSocket.close();
+            RemoteClient client = RemoteClient.of(webSocket, address).setChannel(
+                    mPreferences.getInt("channel-"+address, AudioPlayer.ChannelTypeStereo));
+            if (mRemoteClients.putIfAbsent(address, client) != null) {
+                closeWebSocket(webSocket);
                 return;
             }
-            mRemoteClients.put(address, RemoteClient.of(webSocket, address).setChannel(
-                    mPreferences.getInt("channel-"+address, AudioPlayer.ChannelTypeStereo)));
-//            mBroadcastReceiver.stop();
-            webSocket.setClosedCallback(e -> mRemoteClients.remove(address));
+            // Protect a connect completion racing the stop snapshot.
+            if (closed.get()) {
+                mRemoteClients.remove(address, client);
+                closeWebSocket(webSocket);
+                return;
+            }
+            webSocket.setClosedCallback(e -> mRemoteClients.remove(address, client));
             webSocket.setStringCallback(s -> onRemoteServerMessage(s, address));
             webSocket.send(RemoteMessage
                     .of(RemoteMessage.MessageTypeInfo)
@@ -223,7 +277,9 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
                     .setPort(mServerPort)
                     .toJson());
             Log.d(TAG, "remote server connected: " + address);
-        }catch (Exception ignore){}
+        } catch (RuntimeException e) {
+            closeWebSocket(webSocket);
+        }
     }
     //endregion
 
@@ -324,6 +380,11 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
         mServer.get(".*", getStatic);
     }
     private boolean onClientRequest(AsyncHttpServerRequest request, AsyncHttpServerResponse response) {
+        if (closed.get()) {
+            response.code(503);
+            response.end();
+            return true;
+        }
         setCores(response);
         if(request.getMethod().equalsIgnoreCase("OPTIONS")){
             response.end();
@@ -460,24 +521,23 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     };
     private Timer delayPauseTimer = null;
     private final HttpServerRequestCallback delayExit = (request, response) -> {
-        String delayMinuteStr = String.valueOf(request.getBody().get());
-        try{
-            long delayMinute = Integer.parseInt(delayMinuteStr);
-            if(delayPauseTimer != null){
-                delayPauseTimer.cancel();
+        synchronized (timerLock) {
+            if (delayPauseTimer != null) delayPauseTimer.cancel();
+            delayPauseTimer = null;
+            try {
+                long delayMinute = Integer.parseInt(String.valueOf(request.getBody().get()));
+                if (!closed.get() && delayMinute > 0) {
+                    delayPauseTimer = new Timer("AudioShare-web-pause", true);
+                    delayPauseTimer.schedule(new TimerTask() {
+                        @Override public void run() {
+                            if (!closed.get()) mAudioPlayer.pause();
+                        }
+                    }, delayMinute * 60_000L);
+                }
+            } catch (RuntimeException e) {
+                if (delayPauseTimer != null) delayPauseTimer.cancel();
                 delayPauseTimer = null;
             }
-            if(delayMinute > 0){
-                delayPauseTimer = new Timer();
-                delayPauseTimer.schedule(new TimerTask() {
-                    @Override
-                    public void run() {
-                        mAudioPlayer.pause();
-                    }
-                }, delayMinute * 60 *1000);
-            }
-        }catch (Exception ignore){
-            delayPauseTimer = null;
         }
         response.send("");
     };
@@ -738,8 +798,14 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
 
     //region websocket
     private final AsyncHttpServer.WebSocketRequestCallback websocketHandler = (webSocket, request) -> {
-        synchronized (mWebClientsLock){
-            mWebClients.add(webSocket);
+        boolean reject;
+        synchronized (mWebClientsLock) {
+            reject = closed.get();
+            if (!reject) mWebClients.add(webSocket);
+        }
+        if (reject) {
+            closeWebSocket(webSocket);
+            return;
         }
         webSocket.send(mAudioPlayer.getStatus().toString());
         webSocket.setClosedCallback(e -> {
@@ -756,6 +822,7 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
     private final AsyncHttpServer.WebSocketRequestCallback serverWebsocketHandler = (webSocket, request) -> this.onRemoteServerSocket(webSocket);
 
     public void sendWSMessage(String message){
+        if (closed.get()) return;
         synchronized (mWebClientsLock){
             for (WebSocket socket: mWebClients) {
                 try {
@@ -767,6 +834,7 @@ public class HttpServer implements AudioPlayer.OnChangedListener {
         }
     }
     public void sendServerWSMessage(RemoteMessage message){
+        if (closed.get()) return;
         String msg = message.toJson();
         if (BuildConfig.DEBUG) Log.d(TAG, "send remote server message: " + msg);
         for (String key: mRemoteClients.keySet()) {

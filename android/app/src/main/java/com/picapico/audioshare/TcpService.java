@@ -189,9 +189,15 @@ public class TcpService extends NotificationService {
 
     private synchronized boolean enterPlaybackForeground(PlaybackSession session) {
         if (destroyed || activeSession != session || session.closing.get()) return false;
+        invalidateWebNotification();
         initNotification();
         mWakeLockManager.acquireWakeLock();
         return true;
+    }
+
+    @Override
+    protected boolean webMayUpdateNotification() {
+        return !destroyed && httpServer != null && activeSession == null;
     }
 
     private static void startVisualizer(PlaybackSession session, int audioSessionId) {
@@ -242,9 +248,13 @@ public class TcpService extends NotificationService {
     }
 
     @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        super.onTaskRemoved(rootIntent);
-        Log.i(TAG, "Service on task removed");
+    public synchronized void onTaskRemoved(Intent rootIntent) {
+        // NotificationService stops the foreground notification on task removal,
+        // but PCM is independently owned by this service (stopWithTask=false).
+        // Use the same monitor as claimPlayer()/enterPlaybackForeground() so an
+        // idle task removal cannot demote a newly starting background stream.
+        if (activeSession == null) super.onTaskRemoved(rootIntent);
+        Log.i(TAG, activeSession == null ? "Idle task removed" : "Task removed; retaining PCM foreground");
     }
 
     @Override
@@ -450,28 +460,45 @@ public class TcpService extends NotificationService {
             }
         }
     }
-    private void startHttpServer(){
-        if(httpServer != null) return;
+    private void startHttpServer() {
+        if (httpServer != null) return;
         Log.i(TAG, "prepare http start server");
-        int port = NetworkUtils.getFreePort(Build.MANUFACTURER.equalsIgnoreCase("phicomm") ? 8090 : 8080);
-        this.setHttpPort(port);
-        httpServer = new HttpServer(getApplicationContext(), port).start();
-        httpServer.getAudioPlayer().setMediaMetaChangedListener(new AudioPlayer.OnMediaMetaChangedListener() {
-            @Override
-            public void onMediaMetaChanged(boolean playing, int position) {
-                setMetaData(playing, position);
-            }
+        HttpServer candidate = null;
+        try {
+            int port = NetworkUtils.getFreePort(Build.MANUFACTURER.equalsIgnoreCase("phicomm") ? 8090 : 8080);
+            candidate = new HttpServer(getApplicationContext(), port);
+            final HttpServer callbackSource = candidate;
+            candidate.getAudioPlayer().setMediaMetaChangedListener(new AudioPlayer.OnMediaMetaChangedListener() {
+                @Override
+                public void onMediaMetaChanged(boolean playing, int position) {
+                    synchronized (TcpService.this) {
+                        if (httpServer == callbackSource) setMetaData(playing, position);
+                    }
+                }
 
-            @Override
-            public void onMediaMetaChanged(String title, String artist, String album, String artwork, boolean lover, boolean playing, int position, int duration) {
-                setMetaData(title, artist, album, artwork, lover, playing, position, duration);
-            }
-        });
-        this.setMediaSessionCallback(httpServer.getAudioPlayer().getNotificationCallback());
-        httpServer.setSharedPreferences(getSharedPreferences("config", Context.MODE_PRIVATE));
-        httpServer.setAssetManager(getAssets());
-        httpServer.setVersionName(mVersionName);
-        httpServer.setAudioManager(mAudioManager);
+                @Override
+                public void onMediaMetaChanged(String title, String artist, String album, String artwork, boolean lover, boolean playing, int position, int duration) {
+                    synchronized (TcpService.this) {
+                        if (httpServer == callbackSource) {
+                            setMetaData(title, artist, album, artwork, lover, playing, position, duration);
+                        }
+                    }
+                }
+            });
+            candidate.setSharedPreferences(getSharedPreferences("config", Context.MODE_PRIVATE));
+            candidate.setAssetManager(getAssets());
+            candidate.setVersionName(mVersionName);
+            candidate.setAudioManager(mAudioManager);
+            candidate.start();
+            setMediaSessionCallback(candidate.getAudioPlayer().getNotificationCallback());
+            httpServer = candidate;
+            setHttpPort(port);
+        } catch (RuntimeException e) {
+            if (candidate != null) candidate.stop();
+            mSharedPreferences.edit().putBoolean("http-server", false).apply();
+            setHttpPort(0);
+            Log.w(TAG, "Unable to enable web controls", e);
+        }
     }
     private void startServer(){
         Log.i(TAG, "prepare tcp start server");
@@ -560,9 +587,19 @@ public class TcpService extends NotificationService {
         } else {
             HttpServer current = httpServer;
             httpServer = null;
+            invalidateWebNotification();
             setHttpPort(0);
             setMediaSessionCallback(null);
-            if (current != null) current.stop();
+            if (current != null) {
+                // Playback callbacks are now suppressed during Web teardown.
+                // Retire the optional foreground notification explicitly, but
+                // never demote the PCM session that may currently own the service.
+                if (activeSession == null) {
+                    try { stopForeground(true); }
+                    catch (RuntimeException e) { Log.d(TAG, "Web foreground already stopped", e); }
+                }
+                current.stop();
+            }
         }
         notifyMessage();
     }

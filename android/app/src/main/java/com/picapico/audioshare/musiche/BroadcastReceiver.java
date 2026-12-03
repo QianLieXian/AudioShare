@@ -16,76 +16,87 @@ public class BroadcastReceiver {
     public interface OnRemoteServerReceivedListener {
         void OnRemoteServerReceived(String hostname, String port);
     }
-    private OnRemoteServerReceivedListener remoteServerReceivedListener = null;
-
-    public void setRemoteServerReceivedListener(OnRemoteServerReceivedListener listener){
-        remoteServerReceivedListener = listener;
-    }
-    private DatagramSocket socket = null;
-    private boolean ignoreError = false;
+    private volatile OnRemoteServerReceivedListener remoteServerReceivedListener;
+    private DatagramSocket socket;
+    private boolean started;
+    private volatile boolean stopped;
     private final String localAddresses;
 
-    public BroadcastReceiver(){
+    public BroadcastReceiver() {
         localAddresses = getIPV4();
     }
 
-    public void start(){
-        if(socket != null) return;
-        new Thread(this::startReceiveBroadcast).start();
+    public void setRemoteServerReceivedListener(OnRemoteServerReceivedListener listener) {
+        remoteServerReceivedListener = listener;
     }
 
-    private void startReceiveBroadcast(){
-        for (int port = 58261; port < 58271; port++) {
-            try{
-                socket = new DatagramSocket(port);
-                socket.setBroadcast(true);
+    public synchronized void start() {
+        if (started || stopped) return;
+        started = true;
+        new Thread(this::startReceiveBroadcast, "AudioShare-web-discovery").start();
+    }
+
+    private void startReceiveBroadcast() {
+        DatagramSocket receiver = null;
+        for (int port = 58261; port < 58271 && !stopped; port++) {
+            try {
+                receiver = new DatagramSocket(port);
+                receiver.setBroadcast(true);
                 break;
-            }catch (Exception ignore){ }
+            } catch (Exception ignored) {
+                if (receiver != null) receiver.close();
+                receiver = null;
+            }
         }
-        if(socket == null) {
-            Log.w(TAG, "cannot listen udp");
+        if (receiver == null) {
+            if (!stopped) Log.w(TAG, "cannot listen udp");
             return;
+        }
+        synchronized (this) {
+            if (stopped) {
+                receiver.close(); // Stop can win before the receive thread publishes its socket.
+                return;
+            }
+            socket = receiver;
         }
         byte[] buffer = new byte[128];
         DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-        try{
-            while (true) {
-                socket.receive(packet);
-                if(remoteServerReceivedListener == null) continue;
-                InetAddress packageAddress = packet.getAddress();
-                if(packageAddress == null || packageAddress.getHostAddress() == null
-                        || localAddresses.contains(packageAddress.getHostAddress())){
-                    continue;
-                }
+        try {
+            while (!stopped) {
+                packet.setLength(buffer.length);
+                receiver.receive(packet);
+                OnRemoteServerReceivedListener listener = remoteServerReceivedListener;
+                if (listener == null || stopped) continue;
+                InetAddress address = packet.getAddress();
+                if (address == null || address.getHostAddress() == null
+                        || localAddresses.contains(address.getHostAddress())) continue;
                 String[] messages = new String(packet.getData(), 0, packet.getLength()).split("@");
-                if(messages.length < 3 || !messages[0].startsWith(HEAD)) continue;
-                remoteServerReceivedListener.OnRemoteServerReceived(packet.getAddress().getHostAddress(), messages[2]);
+                if (messages.length < 3 || !messages[0].startsWith(HEAD)) continue;
+                listener.OnRemoteServerReceived(address.getHostAddress(), messages[2]);
             }
-        }catch (Exception e){
-            if(!ignoreError) Log.e(TAG, "cannot receive udp: " + e.getMessage());
+        } catch (Exception e) {
+            if (!stopped) Log.e(TAG, "cannot receive udp: " + e.getMessage());
+        } finally {
+            receiver.close();
+            synchronized (this) {
+                if (socket == receiver) socket = null;
+            }
         }
-        stop();
-        ignoreError = false;
     }
 
-    public void stop(){
-        ignoreError = true;
-        if(socket != null){
-            try {
-                socket.close();
-            } catch (Exception ignore) { }
-        }
+    public synchronized void stop() {
+        stopped = true;
+        remoteServerReceivedListener = null;
+        if (socket != null) socket.close();
         socket = null;
     }
 
-    private String getIPV4(){
-        StringBuilder addressesSB = new StringBuilder();
+    private String getIPV4() {
+        StringBuilder addresses = new StringBuilder();
         List<InetAddress> allAddresses = NetworkUtils.getAllInetAddress();
-        for (int i = 0; i < allAddresses.size();i++) {
-            if(allAddresses.get(i) instanceof Inet4Address){
-                addressesSB.append("-").append(allAddresses.get(i).getHostAddress()).append("-");
-            }
+        for (InetAddress address : allAddresses) {
+            if (address instanceof Inet4Address) addresses.append("-").append(address.getHostAddress()).append("-");
         }
-        return addressesSB.toString();
+        return addresses.toString();
     }
 }

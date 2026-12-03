@@ -375,6 +375,14 @@ public class AudioPlayer implements OnActionReceiveListener, IMediaPlayer.Listen
             changedListener.onPaused();
         }
     }
+    public void release() {
+        mNotificationCallback.setOnActionReceiveListener(null);
+        try {
+            if (mediaPlayer.isPlaying()) PlayerVisualizer.stop();
+        } finally {
+            mediaPlayer.release();
+        }
+    }
     public void pauseByRemote(){
         mediaPlayer.pause();
     }

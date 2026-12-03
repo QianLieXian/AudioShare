@@ -14,6 +14,7 @@ public class MediaPlayer implements IMediaPlayer {
     private final android.media.MediaPlayer mediaPlayer;
     private Listener mediaChangedListener;
     private boolean stopped = true;
+    private boolean released;
     private int seekMode;
     private final int sessionId;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,6 +86,15 @@ public class MediaPlayer implements IMediaPlayer {
             mediaPlayer.pause();
             onPlayingChanged();
         }catch (Exception ignore){}
+    }
+
+    @Override
+    public synchronized void release() {
+        if (released) return;
+        released = true;
+        mediaChangedListener = null;
+        handler.removeCallbacksAndMessages(null);
+        mediaPlayer.release();
     }
 
     @Override
