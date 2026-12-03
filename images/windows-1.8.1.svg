@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 568" width="1000" height="568" role="img" aria-labelledby="t d">
+<title id="t">AudioShare 1.8.1 for Windows</title>
+<desc id="d">Dashboard illustration showing the audio source, automatic route and protocol, volume, and an Android receiver connected over USB ADB with realtime PCM.</desc>
+<defs>
+  <linearGradient id="bg" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#f1f5ff"/><stop offset="1" stop-color="#e3ebfb"/></linearGradient>
+  <style>
+    text{font-family:'Segoe UI',Arial,sans-serif;fill:#17213a}.muted{fill:#4d5e7d}.cap{fill:#4b5e82;font-size:13px;font-weight:700;letter-spacing:1.6px}.head{font-size:18px;font-weight:700}.detail{font-size:13px}.field{fill:#f1f4fa;stroke:#dbe3f1}.card{fill:#fff;stroke:#d6dfee}.button{fill:#e9effd;stroke:#d6e1fa}.accent{fill:#3159c9}.white{fill:#fff}.strong{font-weight:700}
+  </style>
+  <path id="down" d="m0 0 4 4 4-4" fill="none" stroke="#506383" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</defs>
+<rect width="1000" height="568" rx="22" fill="url(#bg)"/>
+<rect x="42" y="28" width="916" height="510" rx="20" fill="#182742" opacity=".075"/>
+<rect x="42" y="22" width="916" height="510" rx="20" fill="#f4f6fb" stroke="#cbd6eb"/>
+<path d="M62 22h876a20 20 0 0 1 20 20v21H42V42a20 20 0 0 1 20-20Z" fill="#fff" stroke="#cbd6eb"/>
+<rect x="60" y="35" width="15" height="15" rx="4" class="accent"/>
+<path d="M63 43h2l2-4 2 7 2-3h2" fill="none" stroke="#fff" stroke-linecap="round"/>
+<text x="84" y="47" class="detail strong">AudioShare 1.8.1</text>
+<path d="m924 39 8 8m0-8-8 8" stroke="#4d5e7d" stroke-width="1.5" stroke-linecap="round"/>
+<rect x="62" y="76" width="876" height="76" rx="14" fill="#e9effe" stroke="#d6e1f6"/>
+<rect x="78" y="90" width="48" height="48" rx="12" class="accent"/>
+<path d="M88 114h6l4-8 5 16 4-10 4 2h6" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="140" y="112" font-size="27" class="strong">AudioShare</text>
+<text x="141" y="132" class="detail muted">Windows audio, delivered to Android</text>
+<rect x="814" y="98" width="108" height="32" rx="10" class="card"/>
+<circle cx="828" cy="114" r="4" class="accent"/>
+<text x="839" y="119" class="detail strong">1 active</text>
+<rect x="62" y="164" width="306" height="132" rx="13" class="card"/>
+<text x="77" y="184" class="cap">INPUT</text>
+<text x="77" y="206" class="head">Audio source</text>
+<rect x="77" y="215" width="276" height="29" rx="7" class="field"/>
+<text x="87" y="234" class="detail">Speakers (system output)</text><use href="#down" x="331" y="226"/>
+<rect x="77" y="252" width="117" height="27" rx="7" class="field"/>
+<text x="87" y="270" class="detail">48,000 Hz</text><use href="#down" x="174" y="262"/>
+<rect x="202" y="252" width="76" height="27" rx="7" class="button"/>
+<text x="220" y="270" class="detail">Refresh</text>
+<rect x="62" y="307" width="306" height="126" rx="13" class="card"/>
+<text x="77" y="328" class="cap">CONNECTION</text>
+<text x="77" y="349" class="head">Connection path</text>
+<rect x="77" y="358" width="276" height="25" rx="7" class="field"/>
+<text x="87" y="375" class="detail">Automatic</text><use href="#down" x="331" y="368"/>
+<text x="77" y="400" class="detail strong">Audio protocol</text>
+<rect x="180" y="387" width="173" height="28" rx="7" class="field"/>
+<text x="190" y="406" class="detail">Automatic</text><use href="#down" x="331" y="398"/>
+<rect x="62" y="444" width="306" height="68" rx="13" class="card"/>
+<text x="77" y="466" class="cap">VOLUME</text><text x="320" y="466" class="detail strong">80%</text>
+<rect x="77" y="484" width="276" height="4" rx="2" fill="#dbe3f1"/>
+<rect x="77" y="484" width="221" height="4" rx="2" class="accent"/>
+<circle cx="298" cy="486" r="6" class="accent"/>
+<rect x="380" y="164" width="558" height="348" rx="13" class="card"/>
+<text x="398" y="184" class="cap">RECEIVERS</text>
+<text x="398" y="209" font-size="21" class="strong">Android receivers</text>
+<rect x="846" y="180" width="74" height="31" rx="7" class="button"/>
+<text x="868" y="200" class="detail strong">Scan</text>
+<rect x="398" y="221" width="522" height="34" rx="8" class="field"/>
+<text x="409" y="243" class="detail muted">1 ADB ready · LAN remains available in Auto mode</text>
+<rect x="398" y="269" width="522" height="94" rx="11" fill="#f6f8fd" stroke="#dbe3f1"/>
+<rect x="410" y="280" width="75" height="24" rx="7" class="button"/>
+<text x="419" y="297" class="detail strong">USB ADB</text><text x="496" y="297" font-size="15" class="strong">Android phone</text>
+<text x="410" y="321" class="detail muted">Android API 35</text>
+<text x="410" y="343" class="detail">Live: <tspan class="strong">Realtime PCM</tspan></text>
+<rect x="799" y="300" width="109" height="33" rx="8" class="button"/>
+<text x="817" y="321" class="detail strong">Disconnect</text>
+<path d="M398 452h522" stroke="#e1e8f3"/>
+<rect x="398" y="464" width="114" height="32" rx="8" class="button"/>
+<text x="412" y="485" class="detail strong">Add receiver</text>
+<rect x="746" y="464" width="174" height="32" rx="8" class="accent"/>
+<text x="762" y="485" class="detail white strong">Connect automatically</text>
+<text x="500" y="555" text-anchor="middle" class="detail muted">Windows dashboard illustration · Not a screenshot</text>
+</svg>

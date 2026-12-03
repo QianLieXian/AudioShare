@@ -1,60 +1,54 @@
-# AudioShare - Real time sharing of Windows audio to Android devices
+# AudioShare
 
-[![image](https://img.shields.io/github/v/release/QianLieXian/AudioShare.svg?label=latest)](https://github.com/QianLieXian/AudioShare/releases)
+**Play your Windows audio on Android in real time.** AudioShare captures digital playback rather than recording your speakers. Connect over USB, wireless ADB, or your local network, and route channels to one or more receivers.
 
-English | [简体中文](./README.md)
+[简体中文](./README.md) · [Latest stable release](https://github.com/QianLieXian/AudioShare/releases/latest)
 
-AudioShare is an application that allows you to transfer real-time sound from your Windows computer to Android devices for playback. It supports multiple Android devices to connect simultaneously and can play different sounds according to different channels. You can connect your device through a USB data cable or Wi Fi network.
+## Download 1.8.1 stable
 
-## Features
+| Download | Use it for |
+| --- | --- |
+| [Windows x64, with ADB and .NET](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Windows-x64-WithADB.zip) | Recommended. Extract the entire ZIP and run `AudioShare.exe`. There is no separate ADB or .NET installation. |
+| [Android APK](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Android.apk) | Android 5.0 (API 21) or later. |
+| [Windows Legacy](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Windows-Legacy.zip) | Compatibility build. Requires .NET Framework 4.6.2 or later and a compatible ADB installation if you use ADB. |
 
-+ Real time transmission: Real time transmission of sound from Windows computers to Android devices with low latency and high sound quality.
-+ Multi device support: Supports multiple Android devices to connect simultaneously, and can play different sounds according to different channels.
-+ Two connection methods: supports USB data cable and Wi Fi network connection.
-+ Remote control: supports remote control of playing cloud music, using the Musiche project, and supports NetEase Cloud, QQ, and Migu music playback.
-+ Multi machine interconnection: supports synchronous playback of multiple devices during remote playback, which can be disabled or enabled in the settings interface.
-+ Multi-channel & output APIs: pick Mono/2.1/4.0/5.1/7.1 layouts on Windows with automatic down/up mixing, and switch between AudioTrack, OpenSL ES or AudioTrack with a low-latency request on Android depending on hardware and latency needs.
+[Release notes and SHA-256 checksums](https://github.com/QianLieXian/AudioShare/releases/tag/audio-1.8.1)
 
-## User Guide
+> **Upgrading from 1.8.0:** The 1.8.1 APK uses a new signing key and package ID, `com.picapico.audioshare.official`. It installs alongside 1.8.0 rather than replacing it, and does not migrate settings. Force-stop the old receiver before opening 1.8.1 so they do not compete for the same ports.
 
-### Windows
+## Connect
 
-1. Extract the Windows ZIP from [Releases](https://github.com/QianLieXian/AudioShare/releases/latest) and manually install the APK on your phone.
-2. Open AudioShare on your phone and PC.
-3. For USB ADB, use a data-capable cable, enable USB debugging, and authorize your PC on the phone. For wireless ADB, pair and connect with ADB first. Use Android Platform-Tools or a Windows bundle with ADB.
-4. For direct LAN, use the address and port shown on the phone. No ADB is required. Use a trusted private network and do not expose the receiver to the Internet.
-5. PC protocol and Android output preferences apply on the next connection. Reconnect and verify what is active before comparing results.
-![image](./images/windows.png)
-![image](./images/windows-wifi.png)
+Open AudioShare on Android first, then open the Windows client.
 
-### Android Device
+| Connection | Setup |
+| --- | --- |
+| **USB ADB** | Use a data-capable cable, enable USB debugging, and approve this PC on the phone. Select the phone in Windows. If Windows does not detect it, check the cable and the manufacturer's USB driver. |
+| **Wireless ADB** | On Android 11 or later, enable Wireless debugging and pair and connect through ADB first. Then select the phone in Windows. The pairing port and connection port can differ. |
+| **Direct LAN** | Put both devices on the same trusted network. If discovery misses the phone, add the address and port shown in the Android app. No debugging is required. Do not expose the receiver port to the internet. |
 
-1. Requires Android 5.0 (API 21) or later. If an older receiver occupies port 8088, stop it and reopen the new app.
-2. On low-end devices start with 48 kHz, stereo, and Auto protocol (prefers PCM v2). Compare phone output APIs one at a time. A low-latency request is not a guarantee; try normal AudioTrack if you hear gaps or distortion.
-3. Web music controls are off by default. They can be enabled without changing USB, wireless ADB, or direct LAN streaming.
-![image](./images/android.png)
+With the connection path set to Auto, Windows tries authorized USB ADB, then connected wireless ADB, then LAN receivers.
 
-## Advanced
+![Windows 1.8.1 connection and protocol settings diagram](./images/windows-1.8.1.svg)
+*Illustration based on the Windows 1.8.1 interface, not a screenshot.*
 
-### Phicomm R1 atmosphere light
+![AudioShare 1.8.1 Android receiver and audio output settings](./images/android-1.8.1.png)
+*Screenshot of the official Android 1.8.1 APK on an Android 5.0 emulator.*
 
-1. Authorize the app to obtain Android root privileges.
-2. It takes effect after restarting the app.
-3. Multiple devices can synchronize atmosphere lighting effect.
+## Latency, volume and sound quality
 
-### Remote control for playing cloud music
+**Start with 48 kHz stereo and PCM v2.** On Android 8.0 and later, try AudioTrack with a low-latency request. Try OpenSL ES if that option is missing, the OS does not grant it, or you hear clicks or gaps. If playback still stutters, try regular AudioTrack. **Disconnect and reconnect** after changing the protocol or output setting. Check the live protocol and actual output shown by the apps.
 
-1. Turn on web music controls and open the address shown in the app, usually port 8080 (8090 on Phicomm R1).
-2. Open the remote management page and select to log in to NetEase Cloud, QQ, or Migu Music accounts in the settings interface to view personal playlists.
-3. Detailed introduction can be found in [Musiche project](https://github.com/HeHang0/Musiche).
+| Setting | Effect on the sound |
+| --- | --- |
+| **AudioTrack / OpenSL ES / AudioTrack with a low-latency request** | These are Android playback paths, not codecs. They differ in buffering and system processing. Some audio effects may not apply on a low-latency path. A volume difference does not by itself indicate lost audio data. |
+| **PCM v2 / PCM v3 Deflate** | v2 sends uncompressed 16-bit PCM; v3 compresses PCM losslessly. Auto protocol prefers v2 and falls back to legacy PCM when needed. |
+| **G.711 µ-law** | A lossy, bandwidth-saving option that you select manually. Prefer v2 or v3 when sound quality matters. |
 
-### Multi interconnection
+AudioShare captures digital audio from the Windows playback path. Lossless transport preserves the PCM passed to the encoder; it does not make playback bit-perfect relative to the original file. System mixing, resampling, and device effects may still change what you hear. To compare outputs, use the same speaker or headphones, turn off EQ, Dolby or loudness effects, and match the perceived volume before listening to the same passage.
 
-1. Install the AudioShare app on multiple Android devices.
-2. After opening the AudioShare application on all devices, it will automatically discover local area network devices and connect them
-3. Configure the web music synchronization feature in web settings.
-![image](./images/remote.png)
+## Other features
 
-### Download
-
-+ [Release](https://github.com/QianLieXian/AudioShare/releases/latest)
+- Connect multiple Android receivers and route different channels to different devices.
+- Web music controls are off by default. To use Musiche, turn them on in the Android app and open the address it shows. Web music synchronization is separate from Windows audio streaming. [Musiche project](https://github.com/HeHang0/Musiche)
+- Phicomm R1 lighting is a device-specific advanced feature. Ordinary Windows audio streaming does not require root.
+- [Previous USB issue notes](./USB_FIX.md) · [Build, protocol and latency verification](./tools/VERIFY-AUDIO.md)

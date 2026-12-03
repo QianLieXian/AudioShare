@@ -1,60 +1,54 @@
-# AudioShare - 将 Windows 音频实时分享到安卓设备
+# AudioShare
 
-[![image](https://img.shields.io/github/v/release/QianLieXian/AudioShare.svg?label=latest)](https://github.com/QianLieXian/AudioShare/releases)
+**把 Windows 正在播放的声音，实时送到安卓。** 不用麦克风录电脑喇叭，可以通过 USB、无线 ADB 或局域网连接，也可同时向多个接收器分配声道。
 
-[English](./README.en.md) | 简体中文
+[English](./README.en.md) · [最新正式版](https://github.com/QianLieXian/AudioShare/releases/latest)
 
-AudioShare 是一款可以让您将 Windows 电脑的声音实时传输到安卓设备播放的应用。它支持多台安卓设备同时连接，并可以根据不同声道播放不同的声音。您可以通过 USB 数据线或 Wi-Fi 网络连接您的设备。
+## 下载 1.8.1 正式版
 
-## 功能特色
+| 下载 | 用途 |
+| --- | --- |
+| [Windows x64（自带 ADB 和 .NET）](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Windows-x64-WithADB.zip) | 推荐。完整解压后运行 `AudioShare.exe`，不用另外安装 .NET 或 ADB。 |
+| [Android APK](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Android.apk) | Android 5.0（API 21）及以上。 |
+| [Windows Legacy](https://github.com/QianLieXian/AudioShare/releases/download/audio-1.8.1/AudioShare-1.8.1-Windows-Legacy.zip) | 兼容构建，需要 .NET Framework 4.6.2 或更高版本；如需 ADB，要另配与系统匹配的版本。 |
 
-+ 实时传输: 将 Windows 电脑的声音实时传输到安卓设备，延迟低，音质高。
-+ 多设备支持: 支持多台安卓设备同时连接，可根据不同声道播放不同的声音。
-+ 两种连接方式: 支持 USB 数据线和 Wi-Fi 网络连接。
-+ 远程控制: 支持远程控制播放云端音乐，使用 Musiche 项目，支持网易云、QQ、咪咕音乐播放。
-+ 多机互联: 支持远程播放时多设备同步播放，可在设置界面禁用或开启。
-+ 多声道与可选输出 API: Windows 端可选择 Mono/2.1/4.0/5.1/7.1 等布局并支持上下混；Android 端可在 AudioTrack/OpenSL ES/AudioTrack（请求低延迟）之间切换，以匹配不同硬件和延迟需求。
+[发布说明与 SHA-256 校验文件](https://github.com/QianLieXian/AudioShare/releases/tag/audio-1.8.1)
 
-## 使用教程
+> **从 1.8.0 升级：** 1.8.1 安卓版使用新签名和包名 `com.picapico.audioshare.official`。两版可并装，但新版不能覆盖旧版，设置也不会自动迁移。先强行停止旧版，再打开新版，避免两个接收器争用端口。
 
-### Windows 端
+## 连接步骤
 
-1. 从 [Releases](https://github.com/QianLieXian/AudioShare/releases/latest) 下载并解压 Windows 版，再将 APK 手动安装到手机。
-2. 打开手机上的 AudioShare，再打开 Windows 客户端。
-3. USB ADB 使用支持数据的线缆，并在手机上打开 USB 调试、确认电脑授权。无线 ADB 先用 ADB 配对并连接设备。使用 ADB 时需提供 Platform-Tools 或使用带 ADB 的 Windows 包。
-4. 同一局域网可直接使用手机界面显示的 IP 和端口，不需要 ADB。只在受信任的私有网络使用，不要把接收端口映射到公网。
-5. PC 协议和手机输出设置在下次连接时应用。重新连接后核对两端显示的实际协议和输出，不要边播放边切换就记为另一组成绩。
-![image](./images/windows.png)
-![image](./images/windows-wifi.png)
+先打开手机上的 AudioShare，再打开 Windows 端。
 
-### Android 端
+| 连接方式 | 怎么连 |
+| --- | --- |
+| **USB ADB** | 用支持数据传输的 USB 线，打开手机的 USB 调试并允许此电脑连接。在 Windows 端选中手机。若系统根本识别不到设备，先检查线缆和厂商 USB 驱动。 |
+| **无线 ADB** | 在 Android 11 及以上开启「无线调试」，先用 ADB 配对并连接，再从 Windows 端选手机。配对端口与连接端口可能不同。 |
+| **直接用局域网** | 两端连同一个受信任的局域网。没自动找到手机时，手动添加安卓界面显示的 IP 和端口。不需要开启 USB 调试，也不要把接收端口暴露到公网。 |
 
-1. 安卓最低支持 Android 5.0（API 21）。如果 8088 已被旧客户端占用，请先停止旧客户端并重新打开新版。
-2. 老设备先试 48 kHz、立体声、自动协议（优先 PCM v2），然后只切换手机输出做对比。低延迟是向系统发出的请求，不保证系统接受；如果出现爆音、掉音或重连，改试普通 AudioTrack。
-3. 网页音乐控制默认关闭。使用时可在手机界面开启，不影响 USB/无线 ADB 或直接 LAN 串流。
-![image](./images/android.png)
+连接方式选「自动」时，Windows 依次尝试已授权的 USB ADB、已连接的无线 ADB、局域网接收器。
 
-## 高级功能
+![Windows 1.8.1 连接与协议设置示意](./images/windows-1.8.1.svg)
+*Windows 端设置示意，按 1.8.1 界面整理，非实机截图。*
 
-### 斐讯R1氛围灯
+![AudioShare 1.8.1 的安卓接收器与音频输出设置](./images/android-1.8.1.png)
+*安卓 1.8.1 正式 APK，Android 5.0 模拟器截图。*
 
-1. 授权app获取Android root权限。
-2. 重启app后生效。
-3. 可多设备同步氛围灯效果。
+## 延迟、音量与音质怎么选
 
-### 远程控制播放云端音乐
+**建议从 48 kHz、立体声、PCM v2 开始。** 在 Android 8.0 及以上，可先试「AudioTrack（请求低延迟）」。旧系统没有这项，或手机未启用低延迟、听到爆音或断续时，试 OpenSL ES；还不稳就回到普通 AudioTrack。改协议或输出后**断开再连接**，以界面显示的实际协议和输出为准。
 
-1. 开启网页音乐控制并访问界面显示的地址，首选端口是 8080（斐讯 R1 为 8090）。
-2. 打开远程管理页面可在设置界面选择登录网易云、QQ、咪咕音乐账号来查看个人歌单。
-3. 详细介绍可见[Musiche项目](https://github.com/HeHang0/Musiche)。
+| 设置 | 对声音有什么影响 |
+| --- | --- |
+| **普通 AudioTrack / OpenSL ES / AudioTrack（请求低延迟）** | 这是安卓播放方式，不是压缩格式。主要区别在缓冲和系统输出路径；较低延迟模式可能不经过同样的音效处理。切换后更响或更轻，不等于音频数据损失。 |
+| **PCM v2 / PCM v3 Deflate** | v2 传未压缩的 16-bit PCM，v3 对 PCM 做无损压缩。自动协议优先 v2，不兼容时回退到旧版 PCM。 |
+| **G.711 µ-law** | 有损省带宽模式，需要手动选择。链路带宽紧张时才值得试；追求音质就选 PCM v2 或 v3。 |
 
-### 多机互联
+AudioShare 从 Windows 的播放链路捕获数字音频。这里的「无损」指线上压缩不会破坏送入编码器的 PCM，不代表原文件到手机扬声器全程逐位一致：系统混音、重采样和手机音效仍可能改变最终听感。比较三种输出时固定同一扬声器或耳机，关掉 EQ、杜比或响度增强，把音量调到同样响，再用同一段音频对比。
 
-1. 在多个安卓设备上安装 AudioShare 应用。
-2. 在所有设备上打开 AudioShare 应用后会自动发现局域网设备并连接
-3. 网页音乐的多机同步可在网页设置中调整。
-![image](./images/remote.png)
+## 其他功能
 
-### 下载
-
-+ [最新版本](https://github.com/QianLieXian/AudioShare/releases/latest)
+- 支持多台安卓接收器和不同声道布局；可按设备分配声道。
+- 网页音乐控制默认关闭。需要 Musiche 网页功能时，在安卓端开启，访问界面显示的地址。网页音乐的多机设置与 Windows 串流是两回事。[Musiche 项目](https://github.com/HeHang0/Musiche)
+- 斐讯 R1 的氛围灯是特定设备的高级功能；普通 Windows 串流不需要 root。
+- [旧版 USB 故障记录](./USB_FIX.md) · [构建、协议和延迟验证](./tools/VERIFY-AUDIO.md)
