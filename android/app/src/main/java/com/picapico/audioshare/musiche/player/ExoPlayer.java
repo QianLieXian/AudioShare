@@ -15,7 +15,6 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.SeekParameters;
 
 public class ExoPlayer implements IMediaPlayer, Player.Listener {
@@ -33,12 +32,9 @@ public class ExoPlayer implements IMediaPlayer, Player.Listener {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build();
-        androidx.media3.exoplayer.ExoPlayer.Builder builder =
-                new androidx.media3.exoplayer.ExoPlayer.Builder(context);
-        DefaultRenderersFactory factory = new DefaultRenderersFactory(context.getApplicationContext())
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
-        builder.setRenderersFactory(factory);
-        mediaPlayer = builder.build();
+        // Use Media3's platform decoders. The previous optional FLAC JNI artifact
+        // was linked to 4 KiB pages and could not load on 16 KiB-page devices.
+        mediaPlayer = new androidx.media3.exoplayer.ExoPlayer.Builder(context).build();
         mediaPlayer.setAudioAttributes(audioAttributes, true);
         mediaPlayer.addListener(this);
         mediaPlayer.setPlayWhenReady(true);
