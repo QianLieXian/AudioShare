@@ -411,11 +411,13 @@ namespace AudioShare
             var device = await Task.Run(() => adbClient.GetDevice(_id), token);
             if (device == null) throw new IOException("ADB device is not ready");
             const string original = "com.picapico.audioshare";
+            const string official = "com.picapico.audioshare.official";
             const string stable = "com.picapico.audioshare.stable";
             const string preview = "com.picapico.audioshare.preview";
             var info = await Utils.RunAdbShellCommandAsync(adbClient,
-                "getprop ro.build.version.sdk; echo STABLE; pm path " + stable +
-                "; echo PREVIEW; pm path " + preview + "; echo ORIGINAL; pm path " + original, device);
+                "getprop ro.build.version.sdk; echo OFFICIAL; pm path " + official +
+                "; echo STABLE; pm path " + stable + "; echo ORIGINAL; pm path " + original +
+                "; echo PREVIEW; pm path " + preview, device);
             token.ThrowIfCancellationRequested();
             var first = info.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
             if (int.TryParse(first, out int sdk)) SetDetectedSdk(sdk);
@@ -428,9 +430,10 @@ namespace AudioShare
                 int end = next == null ? info.Length : info.IndexOf(next, start, StringComparison.Ordinal);
                 return end > start && info.Substring(start, end - start).Contains("package:");
             }
-            string package = HasPackage("STABLE", "PREVIEW") ? stable :
-                HasPackage("PREVIEW", "ORIGINAL") ? preview :
-                HasPackage("ORIGINAL", null) ? original : null;
+            string package = HasPackage("OFFICIAL", "STABLE") ? official :
+                HasPackage("STABLE", "ORIGINAL") ? stable :
+                HasPackage("ORIGINAL", "PREVIEW") ? original :
+                HasPackage("PREVIEW", null) ? preview : null;
             if (package == null)
                 throw new IOException("AudioShare is not installed; install and open the Android receiver before connecting");
             // Preserve existing signed receiver versions; negotiate rather than forcing a reinstall.

@@ -8,7 +8,7 @@
 4. **Artifacts:** verify package ID, signature, ABIs, and 16 KiB ELF/ZIP alignment. Verify the Windows ZIPs and SHA-256 checksums against the published files.
 5. **Real devices:** execute the matrix below. Passing a protocol probe confirms the receiver handshake and packet transport, not that sound was heard.
 
-The signed Android APK uses `com.picapico.audioshare.stable`. It installs alongside old versions, but only one receiver should run because listeners share ports. Initial settings do not migrate automatically. Disable the original receiver before starting the new one. Do not expose any receiver port to the internet.
+The signed Android APK uses `com.picapico.audioshare.official`. It installs alongside old versions, but only one receiver should run because listeners share ports. Initial settings do not migrate automatically. Disable the original receiver before starting the new one. Do not expose any receiver port to the internet.
 
 ## Stable release gate
 
@@ -42,7 +42,7 @@ For end-to-end latency record a reference click from the PC and the phone output
 On a test device, keep an audible PCM stream running (one sender only). Swipe
 the AudioShare task away in Recents without force-stopping the app. The stream
 and its AudioShare foreground notification should both remain active. Verify
-the service with `adb shell dumpsys activity services com.picapico.audioshare.stable`
+the service with `adb shell dumpsys activity services com.picapico.audioshare.official`
 and look for `isForeground=true`; use the installed application's package ID
 if it is not the stable APK. Then disconnect the sender: the notification
 should disappear and the service should no longer be foreground. Repeat the

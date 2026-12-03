@@ -1,8 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Serial,
     [string]$Adb = "adb",
-    [ValidateSet("com.picapico.audioshare.stable","com.picapico.audioshare.stable.debug","com.picapico.audioshare")]
-    [string]$Package = "com.picapico.audioshare.stable",
+    [ValidateSet("com.picapico.audioshare.official","com.picapico.audioshare.official.debug","com.picapico.audioshare.stable","com.picapico.audioshare.stable.debug","com.picapico.audioshare")]
+    [string]$Package = "com.picapico.audioshare.official",
     [string]$OutputDirectory = ".\audio-diagnostics"
 )
 $ErrorActionPreference = "Stop"
