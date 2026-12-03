@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace AudioShare
@@ -33,7 +34,34 @@ namespace AudioShare
 
     internal static class AdbDeviceDiscovery
     {
-        internal static Task<List<AdbDeviceInfo>> ScanAsync(string adbPath, int port)
+        internal const int MinimumSupportedSdk = 21;
+
+        internal static async Task<List<AdbDeviceInfo>> ScanAsync(string adbPath, int port) =>
+            Parse(await RunAsync(adbPath, $"-P {port} devices -l", 5000).ConfigureAwait(false));
+
+        internal static Task<int> ReadSdkAsync(string adbPath, int port, string serial)
+        {
+            if (string.IsNullOrEmpty(serial) || !Regex.IsMatch(serial, @"\A[A-Za-z0-9_.:%\[\]-]{1,255}\z"))
+                return Task.FromResult(0);
+            return ReadSdkCoreAsync(adbPath, port, serial);
+        }
+
+        private static async Task<int> ReadSdkCoreAsync(string adbPath, int port, string serial)
+        {
+            try
+            {
+                var result = await RunAsync(adbPath, $"-P {port} -s \"{serial}\" shell getprop ro.build.version.sdk", 1800).ConfigureAwait(false);
+                return ParseSdk(result);
+            }
+            catch (Exception) { return 0; } // Detect, but do not block devices that hide properties.
+        }
+
+        internal static int ParseSdk(string text) =>
+            int.TryParse(text?.Trim(), out int sdk) && sdk > 0 && sdk <= 1000 ? sdk : 0;
+
+        internal static bool CanRunReceiver(int sdk) => sdk == 0 || sdk >= MinimumSupportedSdk;
+
+        private static Task<string> RunAsync(string adbPath, string args, int timeoutMs)
         {
             // Run process creation and all pipe work off the WPF dispatcher.
             return Task.Run(async () =>
@@ -43,7 +71,7 @@ namespace AudioShare
                     StartInfo = new ProcessStartInfo
                     {
                         FileName = adbPath,
-                        Arguments = $"-P {port} devices -l",
+                        Arguments = args,
                         UseShellExecute = false,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
@@ -62,17 +90,17 @@ namespace AudioShare
                     var stdout = process.StandardOutput.ReadToEndAsync();
                     var stderr = process.StandardError.ReadToEndAsync();
                     Task all = Task.WhenAll(exited.Task, stdout, stderr);
-                    if (await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false) != all)
+                    if (await Task.WhenAny(all, Task.Delay(timeoutMs)).ConfigureAwait(false) != all)
                     {
                         try { process.Kill(); }
                         catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception) { }
                         _ = all.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-                        throw new TimeoutException("ADB device enumeration timed out.");
+                        throw new TimeoutException("ADB command timed out.");
                     }
                     await all.ConfigureAwait(false);
                     if (await exited.Task.ConfigureAwait(false) != 0)
                         throw new IOException(await stderr.ConfigureAwait(false));
-                    return Parse(await stdout.ConfigureAwait(false));
+                    return await stdout.ConfigureAwait(false);
                 }
             });
         }

@@ -2,7 +2,6 @@
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -48,6 +47,7 @@ namespace AudioShare
         private int ownedAdbPort;
         private int volumeSequence;
         private int negotiatedRate;
+        private WirePcmMode negotiatedMode;
         private AudioChannel negotiatedChannel;
         private string _remoteIP = string.Empty;
         private int _remotePort = -1;
@@ -57,9 +57,40 @@ namespace AudioShare
         private bool _disposed = false;
         private string activeProtocol = string.Empty;
         public string ActiveProtocol => activeProtocol;
-        public bool PreferLegacyProtocol { get; set; }
+        public PcmModePreference ModePreference { get; set; }
+        public bool PreferLegacyProtocol
+        {
+            get => ModePreference == PcmModePreference.Legacy;
+            set
+            {
+                if (value) ModePreference = PcmModePreference.Legacy;
+                else if (ModePreference == PcmModePreference.Legacy) ModePreference = PcmModePreference.Auto;
+            }
+        }
         public bool IsAdbTransport => _isUSB;
+        private bool IsWirelessAdb => _isUSB && !string.IsNullOrEmpty(_id) && (_id.IndexOf(':') >= 0
+            || _id.IndexOf("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) >= 0
+            || _id.IndexOf("_adb-tls-pairing", StringComparison.OrdinalIgnoreCase) >= 0);
         public int DeviceSdk { get; private set; }
+        public string ReceiverTitle => _isUSB ? _name : _id;
+        private string receiverPathLabel = string.Empty;
+        public string ReceiverPathLabel
+        {
+            get => receiverPathLabel;
+            set
+            {
+                if (receiverPathLabel == value) return;
+                receiverPathLabel = value ?? string.Empty;
+                OnPropertyChanged(nameof(ReceiverPathLabel));
+            }
+        }
+
+        public void SetDetectedSdk(int sdk)
+        {
+            if (sdk < 1 || DeviceSdk == sdk) return;
+            DeviceSdk = sdk;
+            OnPropertyChanged(nameof(DeviceSdk));
+        }
         private readonly Dispatcher _dispatcher;
 
         public string Id => _id;
@@ -67,7 +98,13 @@ namespace AudioShare
         public string Display
         {
             get => _isUSB ? $"{_name} [{_id}]" : _id;
-            set { _id = value; }
+            set
+            {
+                if (_id == value) return;
+                _id = value;
+                OnPropertyChanged(nameof(Id));
+                OnPropertyChanged(nameof(ReceiverTitle));
+            }
         }
         public bool IdReadOnly => _isUSB || _connectStatus != ConnectStatus.UnConnected;
         public bool RemoveVisible => !_isUSB;
@@ -208,7 +245,7 @@ namespace AudioShare
                     throw new IOException("Audio format changed during receiver handshake; reconnect to apply it");
                 var preset = ChannelPresetCatalog.Get(negotiatedChannel);
                 var frameSender = new RealtimePcmSender(sessionClient.GetStream(), negotiatedRate,
-                    preset.Roles.Length * 2, token, sessionClient.Close);
+                    preset.Roles.Length * 2, token, sessionClient.Close, negotiatedMode);
                 Volatile.Write(ref sender, frameSender);
                 AudioManager.AudioAvailable += OnAudioAvailable;
                 AudioManager.Stoped += OnAudioStoped;
@@ -234,8 +271,8 @@ namespace AudioShare
             await RequestTcp(Command.Stop, force: true, cancellation: token);
             // ADB launches older receivers asynchronously; a ready/closed response after
             // the first connection is independently checked on each version attempt.
-            var candidates = PreferLegacyProtocol ? new[] { false } : new[] { true, false };
-            foreach (bool realtime in candidates)
+            var candidates = PcmProtocol.Candidates(ModePreference, IsWirelessAdb, DeviceSdk);
+            foreach (var mode in candidates)
             {
                 for (int attempt = 0; attempt < (_isUSB ? 2 : 1); attempt++)
                 {
@@ -252,7 +289,7 @@ namespace AudioShare
                         int chunk = PcmProtocol.PacketBytes(captureRate, preset.Roles.Length * 2);
                         try { candidate.SendBufferSize = Math.Max(1024, chunk * 2); }
                         catch (SocketException) { /* Keep OS default. */ }
-                        var buffer = BuildRequest(realtime ? Command.RealtimeAudio : Command.AudioData, 8);
+                        var buffer = BuildRequest((Command)mode, 8);
                         PcmProtocol.WriteInt(buffer, TCP_HEAD.Length + 1, captureRate);
                         PcmProtocol.WriteInt(buffer, TCP_HEAD.Length + 5, preset.AndroidChannelMask);
                         var stream = candidate.GetStream();
@@ -260,19 +297,20 @@ namespace AudioShare
                         var ready = new byte[1];
                         var read = stream.ReadAsync(ready, 0, ready.Length, token);
                         await WithTimeout(read, 2750, token);
-                        if (await read != 1 || ready[0] != (realtime ? PcmProtocol.RealtimeReady : PcmProtocol.LegacyReady))
+                        if (await read != 1 || ready[0] != PcmProtocol.ReadyByte(mode))
                             throw new IOException("Receiver did not acknowledge protocol");
                         token.ThrowIfCancellationRequested();
                         tcpClient = candidate;
                         negotiatedRate = captureRate;
+                        negotiatedMode = mode;
                         negotiatedChannel = selectedChannel;
                         candidate = null;
-                        SetActiveProtocol(realtime ? "PCM v2" : "PCM v1");
+                        SetActiveProtocol(PcmProtocol.Label(mode));
                         return true;
                     }
                     catch (Exception ex) when (!(ex is OperationCanceledException))
                     {
-                        Logger.Debug($"PCM {(realtime ? "v2" : "v1")} unavailable: {ex.Message}");
+                        Logger.Debug($"{PcmProtocol.Label(mode)} unavailable: {ex.Message}");
                     }
                     finally { candidate?.Close(); }
                     if (_isUSB && attempt == 0) await Task.Delay(150, token);
@@ -284,7 +322,9 @@ namespace AudioShare
         private async Task MonitorSession(TcpClient client, RealtimePcmSender frameSender, CancellationTokenSource lifetime)
         {
             var token = lifetime.Token;
-            Task send = frameSender.Run();
+            // Deflate and G.711 run on the transport worker even when the first
+            // capture arrives before the sender has entered its asynchronous wait.
+            Task send = Task.Run(() => frameSender.Run());
             Task read = DrainPeer(client, token);
             try
             {
@@ -363,32 +403,29 @@ namespace AudioShare
             token.ThrowIfCancellationRequested();
             var device = await Task.Run(() => adbClient.GetDevice(_id), token);
             if (device == null) throw new IOException("ADB device is not ready");
+            const string original = "com.picapico.audioshare";
+            const string stable = "com.picapico.audioshare.stable";
+            const string preview = "com.picapico.audioshare.preview";
             var info = await Utils.RunAdbShellCommandAsync(adbClient,
-                "getprop ro.build.version.sdk; echo PREVIEW; pm path com.picapico.audioshare.preview; echo ORIGINAL; pm path com.picapico.audioshare", device);
+                "getprop ro.build.version.sdk; echo STABLE; pm path " + stable +
+                "; echo PREVIEW; pm path " + preview + "; echo ORIGINAL; pm path " + original, device);
             token.ThrowIfCancellationRequested();
             var first = info.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-            if (int.TryParse(first, out int sdk))
+            if (int.TryParse(first, out int sdk)) SetDetectedSdk(sdk);
+            if (DeviceSdk > 0 && DeviceSdk < 21)
+                throw new IOException("Android API 21 or newer is required by the receiver");
+            bool HasPackage(string marker, string next)
             {
-                DeviceSdk = sdk;
-                OnPropertyChanged(nameof(DeviceSdk));
+                int start = info.IndexOf(marker, StringComparison.Ordinal);
+                if (start < 0) return false;
+                int end = next == null ? info.Length : info.IndexOf(next, start, StringComparison.Ordinal);
+                return end > start && info.Substring(start, end - start).Contains("package:");
             }
-            const string original = "com.picapico.audioshare";
-            const string preview = "com.picapico.audioshare.preview";
-            int previewOffset = info.IndexOf("PREVIEW", StringComparison.Ordinal);
-            int originalOffset = info.IndexOf("ORIGINAL", StringComparison.Ordinal);
-            string package = previewOffset >= 0 && originalOffset > previewOffset
-                && info.Substring(previewOffset, originalOffset - previewOffset).Contains("package:")
-                ? preview : original;
-            if (!info.Contains("package:"))
-            {
-                var appPath = Process.GetCurrentProcess()?.MainModule?.FileName;
-                string apkPath = string.IsNullOrWhiteSpace(appPath) ? string.Empty : Path.ChangeExtension(appPath, ".apk");
-                if (!File.Exists(apkPath)) throw new IOException("Android receiver is missing; install it before connecting");
-                await Utils.RunCommandAsync(adbPath, $"-s \"{_id}\" install -r \"{apkPath}\"");
-                token.ThrowIfCancellationRequested();
-                var installed = await Utils.RunAdbShellCommandAsync(adbClient, "pm path " + preview, device);
-                package = installed.Contains("package:") ? preview : original;
-            }
+            string package = HasPackage("STABLE", "PREVIEW") ? stable :
+                HasPackage("PREVIEW", "ORIGINAL") ? preview :
+                HasPackage("ORIGINAL", null) ? original : null;
+            if (package == null)
+                throw new IOException("AudioShare is not installed; install and open the Android receiver before connecting");
             // Preserve existing signed receiver versions; negotiate rather than forcing a reinstall.
             await Utils.RunAdbShellCommandAsync(adbClient,
                 "am start -n " + package + "/" + original + ".MainActivity", device);

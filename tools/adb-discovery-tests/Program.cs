@@ -40,6 +40,13 @@ Assert(AdbDeviceDiscovery.Parse(string.Empty).Count == 0, "empty output is safe"
 Assert(AdbDeviceDiscovery.Parse("List of devices attached\n" + string.Join("\n",
     Enumerable.Range(0, 100).Select(i => $"serial{i} device"))).Count == 64, "device list is bounded");
 
+Assert(AdbDeviceDiscovery.ParseSdk("36\r\n") == 36, "SDK parser tolerates ADB line endings");
+Assert(AdbDeviceDiscovery.ParseSdk("denied") == 0 && AdbDeviceDiscovery.ParseSdk("1001") == 0,
+    "unable to query SDK leaves compatibility unknown rather than false");
+Assert(!AdbDeviceDiscovery.CanRunReceiver(19), "older-than-minimum Android does not enter auto candidates");
+Assert(AdbDeviceDiscovery.CanRunReceiver(0) && AdbDeviceDiscovery.CanRunReceiver(21) &&
+    AdbDeviceDiscovery.CanRunReceiver(36), "unknown and supported SDKs remain eligible to negotiate");
+
 // A fake local adb CLI exercises argument propagation and the timeout without any phone.
 if (!OperatingSystem.IsWindows())
 {
@@ -51,6 +58,11 @@ if (!OperatingSystem.IsWindows())
         File.SetUnixFileMode(adb, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var scanned = await AdbDeviceDiscovery.ScanAsync(adb, 15037);
         Assert(scanned.Single().Label == "Test", "asynchronous CLI on the correct ADB server port");
+
+        File.WriteAllText(adb, "#!/bin/sh\n[ \"$*\" = \"-P 15037 -s usb shell getprop ro.build.version.sdk\" ] || exit 2\necho 36\n");
+        Assert(await AdbDeviceDiscovery.ReadSdkAsync(adb, 15037, "usb") == 36, "per-device SDK query uses the authorized serial");
+        Assert(await AdbDeviceDiscovery.ReadSdkAsync(adb, 15037, "usb\" -H attacker") == 0,
+            "invalid serial is not passed to the ADB command line");
 
         File.WriteAllText(adb, "#!/bin/sh\nexec sleep 30\n");
         var clock = Stopwatch.StartNew();

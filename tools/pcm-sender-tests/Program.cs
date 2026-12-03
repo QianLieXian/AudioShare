@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
 using AudioShare;
@@ -16,6 +18,52 @@ static byte[] Samples(int bytes, byte value)
     Array.Fill(result, value);
     return result;
 }
+
+var v3Source = Samples(1920, 0x2a);
+byte[] v3Packet = new byte[v3Source.Length + 4];
+int v3Length;
+using (var lossless = new WireFrameEncoder(WirePcmMode.Lossless, v3Source.Length))
+{
+    v3Length = lossless.Encode(v3Packet, v3Source, 0, v3Source.Length);
+    Check(v3Length < v3Source.Length && BitConverter.ToInt32(v3Packet) == v3Length - 4,
+        "lossless encoding header/savings");
+    Check(BitConverter.ToInt32(v3Packet, 4) == v3Source.Length, "lossless decoded byte count");
+    using var deflate = new DeflateStream(new MemoryStream(v3Packet, 8, v3Length - 8),
+        CompressionMode.Decompress);
+    using var decoded = new MemoryStream();
+    deflate.CopyTo(decoded);
+    Check(decoded.ToArray().SequenceEqual(v3Source), "lossless round-trip");
+    var tiny = new byte[]{0x12, 0xef, 0x43, 0xae};
+    var raw = new byte[8];
+    Check(lossless.Encode(raw, tiny, 0, 4) == 8 && BitConverter.ToInt32(raw) == -4,
+        "expanding compressed data should use raw mode");
+    Check(raw.Skip(4).SequenceEqual(tiny), "raw fallback bytes");
+}
+
+var v4Source = new byte[]{0, 0, 0xe8, 0x03, 0x18, 0xfc, 0xff, 0x7f, 0, 0x80, 0, 0};
+var v4Packet = new byte[v4Source.Length + 4];
+int v4Length;
+using (var mulaw = new WireFrameEncoder(WirePcmMode.MuLaw, v4Source.Length))
+{
+    v4Length = mulaw.Encode(v4Packet, v4Source, 0, v4Source.Length);
+    Check(v4Length == 10 && BitConverter.ToInt32(v4Packet) == 6, "G.711 alignment");
+    Check(v4Packet.Skip(4).Take(6).SequenceEqual(new byte[]{0xff, 0xce, 0x4e, 0x80, 0x00, 0xff}),
+        "G.711 signed/maximum known vectors");
+}
+if (args.Length == 2 && args[0] == "--emit-fixtures")
+{
+    Directory.CreateDirectory(args[1]);
+    File.WriteAllBytes(Path.Combine(args[1], "deflate.pcm-wire"), v3Packet.Take(v3Length).ToArray());
+    File.WriteAllBytes(Path.Combine(args[1], "mulaw.pcm-wire"), v4Packet.Take(v4Length).ToArray());
+}
+Check(PcmProtocol.Candidates(PcmModePreference.Auto, true, 33)
+    .SequenceEqual(new[]{WirePcmMode.Lossless, WirePcmMode.Realtime, WirePcmMode.Legacy}), "wireless auto order");
+Check(PcmProtocol.Candidates(PcmModePreference.Auto, true, 23)
+    .SequenceEqual(new[]{WirePcmMode.Realtime, WirePcmMode.Legacy}), "old Android auto order");
+Check(PcmProtocol.Candidates(PcmModePreference.Auto, false, 33)
+    .SequenceEqual(new[]{WirePcmMode.Realtime, WirePcmMode.Legacy}), "wired or LAN auto order");
+Check(PcmProtocol.Candidates(PcmModePreference.LowBandwidth, false, 21)
+    .SequenceEqual(new[]{WirePcmMode.MuLaw}), "explicit G.711 must not silently downgrade");
 
 Check(PcmProtocol.RealtimeCommand == 5 && PcmProtocol.RealtimeReady == 0xa2 && PcmProtocol.LegacyReady == 0,
     "wire constants changed");
@@ -79,7 +127,7 @@ using (var cts = new CancellationTokenSource())
     }
 }
 
-Console.WriteLine("PASS: PCM framing, sample alignment, latest-frame backpressure, blocked-write timeout");
+Console.WriteLine("PASS: PCM framing, Deflate/raw round-trip, G.711 golden vectors, Auto negotiation, latest-frame backpressure, 50ms burst, blocked-write timeout");
 
 sealed class BlockingRecorder : MemoryStream
 {

@@ -85,6 +85,13 @@ namespace AudioShare
         private readonly Brush _whiteBackground = new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
         private void ApplyTheme(bool isDark)
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                if (!_exiting) _ = Dispatcher.InvokeAsync(() => ApplyTheme(isDark));
+                return;
+            }
+            if (_exiting) return;
+            ApplyDashboardPalette(isDark);
             Theme.Apply(
               isDark ? ThemeType.Dark : ThemeType.Light,
               WindowBackdropType,
@@ -100,6 +107,41 @@ namespace AudioShare
             {
                 WinBackground.Background = Brushes.Transparent;
             }
+        }
+
+        private void ApplyDashboardPalette(bool dark)
+        {
+            if (SystemParameters.HighContrast)
+            {
+                Resources["DashPage"] = SystemColors.WindowBrush;
+                Resources["DashHero"] = SystemColors.WindowBrush;
+                Resources["DashCard"] = SystemColors.WindowBrush;
+                Resources["DashControl"] = SystemColors.ControlBrush;
+                Resources["DashChip"] = SystemColors.ControlBrush;
+                Resources["DashLine"] = SystemColors.WindowTextBrush;
+                Resources["DashText"] = SystemColors.WindowTextBrush;
+                Resources["DashMuted"] = SystemColors.WindowTextBrush;
+                Resources["DashAccent"] = SystemColors.HighlightBrush;
+                Resources["DashOnAccent"] = SystemColors.HighlightTextBrush;
+                return;
+            }
+            SetBrush("DashPage", dark ? 0x101523 : 0xF1F4F9);
+            SetBrush("DashHero", dark ? 0x18253C : 0xE9EFFF);
+            SetBrush("DashCard", dark ? 0x172033 : 0xFFFFFF);
+            SetBrush("DashControl", dark ? 0x1F2A41 : 0xEEF2F8);
+            SetBrush("DashChip", dark ? 0x2A3C60 : 0xE4EBFF);
+            SetBrush("DashLine", dark ? 0x35445D : 0xCDD7E7);
+            SetBrush("DashText", dark ? 0xEFF5FF : 0x15243C);
+            SetBrush("DashMuted", dark ? 0xACBED6 : 0x4D617D);
+            SetBrush("DashAccent", dark ? 0x99B7FF : 0x3159C9);
+            SetBrush("DashOnAccent", dark ? 0x0F1D38 : 0xFFFFFF);
+        }
+
+        private void SetBrush(string key, int rgb)
+        {
+            var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+            brush.Freeze();
+            Resources[key] = brush;
         }
 
         private void DragWindow(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -151,15 +193,17 @@ namespace AudioShare
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
-            if (e.Category == UserPreferenceCategory.Locale)
+            _ = Dispatcher.InvokeAsync(() =>
             {
-                _ = Dispatcher.InvokeAsync(() =>
+                if (_exiting) return;
+                if (e.Category == UserPreferenceCategory.Locale)
                 {
-                    if (_exiting) return;
                     SetLanguage(System.Globalization.CultureInfo.InstalledUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase));
                     _model.UpdateTitle();
-                });
-            }
+                }
+                else if (e.Category == UserPreferenceCategory.Accessibility || e.Category == UserPreferenceCategory.Color)
+                    ApplyDashboardPalette(ThemeListener.IsDarkMode);
+            });
         }
 
         private void SetLanguage(bool isChinese)

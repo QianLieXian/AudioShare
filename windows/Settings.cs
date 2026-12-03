@@ -26,6 +26,7 @@ namespace AudioShare
         public bool IsUSB { get; set; } = true;
         public ConnectionPath ConnectionPath { get; set; } = AudioShare.ConnectionPath.Auto;
         public bool PreferLegacyProtocol { get; set; }
+        public PcmModePreference? ProtocolMode { get; set; }
         public bool VolumeFollowSystem { get; set; } = true;
         public bool Acrylic { get; set; } = true;
 

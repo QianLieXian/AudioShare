@@ -74,6 +74,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView managerText;
     private TextView connectionText;
     private TextView transportText;
+    private TextView signalState;
     private Spinner audioApiSpinner;
     private View copyAddress;
     private String versionName = "";
@@ -118,6 +119,7 @@ public class MainActivity extends AppCompatActivity {
         managerText = findViewById(R.id.managerText);
         connectionText = findViewById(R.id.connectionText);
         transportText = findViewById(R.id.transportText);
+        signalState = findViewById(R.id.signalState);
         audioApiSpinner = findViewById(R.id.audioApiSpinner);
         copyAddress = findViewById(R.id.copyAddress);
         connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
@@ -144,6 +146,8 @@ public class MainActivity extends AppCompatActivity {
         super.onStart();
         started = true;
         connectionText.setText(R.string.receiver_starting);
+        signalState.setText(R.string.signal_starting);
+        signalState.setSelected(false);
         Intent intent = new Intent(this, TcpService.class);
         try {
             // This entry point is visible. TcpService promotes itself only when audio starts;
@@ -159,7 +163,10 @@ public class MainActivity extends AppCompatActivity {
         } catch (IllegalStateException | SecurityException e) {
             Log.w(TAG, "Unable to bind the audio receiver", e);
         }
-        if (!bindingRegistered) connectionText.setText(R.string.receiver_unavailable);
+        if (!bindingRegistered) {
+            connectionText.setText(R.string.receiver_unavailable);
+            signalState.setText(R.string.signal_unavailable);
+        }
         registerNetworkCallback();
     }
 
@@ -297,7 +304,8 @@ public class MainActivity extends AppCompatActivity {
         TcpService service = tcpService;
         if (service == null) {
             connectionText.setText(started ? R.string.receiver_unavailable : R.string.receiver_starting);
-            connectionText.setSelected(false);
+            signalState.setSelected(false);
+            signalState.setText(started ? R.string.signal_unavailable : R.string.signal_starting);
             transportText.setText(R.string.connect_hint);
             managerSwitch.setEnabled(false);
             managerText.setClickable(false);
@@ -305,7 +313,8 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean playing = service.getPlaying();
         connectionText.setText(playing ? R.string.connected : R.string.unconnected);
-        connectionText.setSelected(playing);
+        signalState.setSelected(playing);
+        signalState.setText(playing ? R.string.signal_live : R.string.signal_ready);
         transportText.setText(playing ? transportLabel(service.getActiveTransportMode())
                 : R.string.connect_hint);
         boolean webRunning = service.getHttpRunning();
@@ -334,6 +343,10 @@ public class MainActivity extends AppCompatActivity {
             case 1: return R.string.transport_adb_legacy;
             case 2: return R.string.transport_lan_v2;
             case 3: return R.string.transport_adb_v2;
+            case 4: return R.string.transport_lan_lossless;
+            case 5: return R.string.transport_adb_lossless;
+            case 6: return R.string.transport_lan_low_bandwidth;
+            case 7: return R.string.transport_adb_low_bandwidth;
             default: return R.string.transport_unknown;
         }
     }

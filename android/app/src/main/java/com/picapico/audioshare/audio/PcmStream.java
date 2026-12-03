@@ -8,6 +8,29 @@ import java.io.InputStream;
 public final class PcmStream {
     public static final int V2_COMMAND = 5;
     public static final int V2_READY = 0xa2;
+    public static final int LOSSLESS_COMMAND = 6;
+    public static final int LOSSLESS_READY = 0xa3;
+    public static final int MULAW_COMMAND = 7;
+    public static final int MULAW_READY = 0xa4;
+
+    public enum Mode {
+        LEGACY(1, 0), REALTIME(V2_COMMAND, V2_READY),
+        LOSSLESS(LOSSLESS_COMMAND, LOSSLESS_READY), MULAW(MULAW_COMMAND, MULAW_READY);
+
+        public final int command;
+        public final int ready;
+        Mode(int command, int ready) { this.command = command; this.ready = ready; }
+
+        public static Mode forCommand(int command) {
+            switch (command) {
+                case 1: return LEGACY;
+                case V2_COMMAND: return REALTIME;
+                case LOSSLESS_COMMAND: return LOSSLESS;
+                case MULAW_COMMAND: return MULAW;
+                default: return null;
+            }
+        }
+    }
     public static final int MAX_PACKET_BYTES = 2 * 1024 * 1024;
     private static final int SUPPORTED_CHANNELS = 0x18fc;
 

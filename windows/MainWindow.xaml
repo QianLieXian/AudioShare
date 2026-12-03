@@ -4,207 +4,279 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-        xmlns:local="clr-namespace:AudioShare"
         mc:Ignorable="d" WindowStartupLocation="CenterScreen"
-        d:DataContext="{d:DesignInstance Type=local:Model}"
-        Title="{DynamicResource title}" Height="580" Width="710" MinHeight="550" MinWidth="620"
-        ExtendsContentIntoTitleBar="True" WindowCornerPreference="Round">
+        Title="{DynamicResource title}" Width="1000" Height="700" MinWidth="790" MinHeight="610"
+        FontFamily="Segoe UI" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True"
+        Foreground="{DynamicResource DashText}" ExtendsContentIntoTitleBar="True" WindowCornerPreference="Round">
     <ui:UiWindow.Resources>
-        <Style x:Key="Section" TargetType="Border">
-            <Setter Property="CornerRadius" Value="10" />
+        <Style x:Key="DashboardCard" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource DashCard}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource DashLine}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="#40808080" />
-            <Setter Property="Background" Value="#09808080" />
-            <Setter Property="Padding" Value="14,12" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="16" />
+        </Style>
+        <Style x:Key="MetricCaption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource DashMuted}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="HelpText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource DashMuted}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="Action" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource DashControl}" />
+            <Setter Property="Foreground" Value="{DynamicResource DashText}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource DashLine}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}" RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource DashAccent}" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource DashAccent}" /><Setter TargetName="Surface" Property="BorderThickness" Value="2" /></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".76" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".45" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PrimaryAction" TargetType="Button" BasedOn="{StaticResource Action}">
+            <Setter Property="Background" Value="{DynamicResource DashAccent}" />
+            <Setter Property="Foreground" Value="{DynamicResource DashOnAccent}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource DashAccent}" />
+        </Style>
+        <Style x:Key="ReceiverCard" TargetType="Border" BasedOn="{StaticResource DashboardCard}">
+            <Setter Property="Padding" Value="12,10" />
+            <Setter Property="Margin" Value="0,0,4,8" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Connected}" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource DashAccent}" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
     </ui:UiWindow.Resources>
+
     <Grid x:Name="WinBackground">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-        <Border x:Name="DragHelper" Visibility="Collapsed" Background="#01000000" Height="48" />
+        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Border x:Name="DragHelper" Visibility="Collapsed" Background="#01000000" Height="42" />
         <ui:TitleBar Title="{Binding Title}" MinimizeToTray="True" Icon="{Binding Icon}"
                      CanMaximize="False" UseSnapLayout="True" ShowMaximize="False" ShowMinimize="False" />
-        <Grid Grid.Row="1" Margin="20,10,20,16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
 
-            <Grid Margin="2,0,2,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="{DynamicResource mainHeading}" FontSize="24" FontWeight="SemiBold" />
-                    <TextBlock Text="{DynamicResource mainSubtitle}" Margin="0,3,0,0" Opacity=".74" TextWrapping="Wrap" />
-                </StackPanel>
-                <Border Grid.Column="1" CornerRadius="12" BorderThickness="1" BorderBrush="#40808080"
-                        Padding="10,5" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{DynamicResource connected}" Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
-                        <TextBlock Text="{Binding ConnectedCount}" Margin="6,0,0,0" FontWeight="SemiBold"
-                                   Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
-                        <TextBlock Text="{DynamicResource unconnected}" Visibility="{Binding UnConnected, Converter={StaticResource BooleanToVisibility}}" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-            <Border Grid.Row="1" Style="{StaticResource Section}" Margin="0,0,0,10">
-                <StackPanel>
-                    <TextBlock Text="{DynamicResource audioDeviceSelection}" FontWeight="SemiBold" Margin="0,0,0,7" />
-                    <Grid IsEnabled="{Binding AudioEnabled}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="112" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox ItemsSource="{Binding AudioDevices}" DisplayMemberPath="Value" MinHeight="32"
-                                  AutomationProperties.Name="{DynamicResource audioDeviceSelection}"
-                                  SelectedItem="{Binding AudioSelected, Mode=TwoWay}" ToolTip="{Binding AudioSelected.Value}" />
-                        <ComboBox Grid.Column="1" Margin="8,0,0,0" ItemsSource="{Binding SampleRates}" DisplayMemberPath="Value"
-                                  AutomationProperties.Name="{DynamicResource sampleRateLabel}"
-                                  SelectedItem="{Binding SampleRate, Mode=TwoWay}" />
-                        <ui:Button Grid.Column="2" MinWidth="80" Margin="8,0,0,0" Appearance="Info"
-                                   Content="{DynamicResource refresh}" Command="{Binding RefreshAudiosCommand}" />
-                    </Grid>
-                </StackPanel>
-            </Border>
-
-            <Border Grid.Row="2" Style="{StaticResource Section}" Margin="0,0,0,10">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+        <Grid Grid.Row="1" Background="{DynamicResource DashPage}">
+            <Grid Margin="22,12,22,16">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Border Style="{StaticResource DashboardCard}" Padding="17,14" Margin="0,0,0,12" Background="{DynamicResource DashHero}">
                     <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="{DynamicResource audioPlaybackDevice}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                            <ComboBox Width="142" Margin="0,0,8,0"
-                                      ItemsSource="{Binding ConnectionPaths}" DisplayMemberPath="Value"
-                                      AutomationProperties.Name="{DynamicResource connectionPathLabel}"
-                                      SelectedItem="{Binding PathMode, Mode=TwoWay}" IsEnabled="{Binding AudioEnabled}" />
-                            <ui:Button MinWidth="80" Appearance="Info" Content="{DynamicResource refresh}"
-                                       Command="{Binding RefreshSpeakersCommand}" />
-                        </WrapPanel>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Border Width="48" Height="48" CornerRadius="12" Background="{DynamicResource DashAccent}" VerticalAlignment="Center">
+                            <Viewbox Width="28" Height="20">
+                                <Path Data="M 1,11 L 6,11 L 9,3 L 14,21 L 18,7 L 21,11 L 28,11"
+                                      Stroke="{DynamicResource DashOnAccent}" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="13,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="AudioShare" FontSize="28" FontWeight="Bold" />
+                            <TextBlock Text="{DynamicResource heroSubtitle}" Style="{StaticResource HelpText}" Margin="0,2,0,0" />
+                        </StackPanel>
+                        <Border Grid.Column="2" CornerRadius="10" BorderThickness="1" BorderBrush="{DynamicResource DashLine}"
+                                Background="{DynamicResource DashCard}" Padding="12,7" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Margin="0,0,7,0">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="{DynamicResource DashMuted}" />
+                                            <Style.Triggers><DataTrigger Binding="{Binding Connected}" Value="True"><Setter Property="Fill" Value="{DynamicResource DashAccent}" /></DataTrigger></Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+                                <TextBlock Text="{Binding SessionLabel}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Border>
                     </Grid>
-                    <DockPanel Grid.Row="1" Margin="0,7,0,7">
-                        <ui:ProgressRing DockPanel.Dock="Left" Width="18" Height="18" Margin="0,0,6,0"
-                                         IsIndeterminate="True"
-                                         Visibility="{Binding AdbLoading, Converter={StaticResource BooleanToVisibility}}" />
-                        <TextBlock Text="{Binding DiscoveryStatus}" TextWrapping="Wrap" Opacity=".76" />
-                    </DockPanel>
+                </Border>
 
-                    <!-- One scrolling surface keeps WPF item recycling active. -->
-                    <ListBox Grid.Row="2" ItemsSource="{Binding Speakers}" Background="Transparent" BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True"
-                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
-                        <ListBox.ItemContainerStyle>
-                            <Style TargetType="ListBoxItem">
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                <Setter Property="Padding" Value="0" />
-                            </Style>
-                        </ListBox.ItemContainerStyle>
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Grid Margin="2,2,5,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="100" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="100" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBox MinHeight="29" Text="{Binding Display, UpdateSourceTrigger=LostFocus}"
-                                                 AutomationProperties.Name="{DynamicResource receiverAddressLabel}"
-                                                 ToolTip="{Binding Display}" IsReadOnly="{Binding IdReadOnly}"
-                                                 VerticalContentAlignment="Center" />
-                                        <TextBlock Text="{Binding ActiveProtocol}" FontSize="11" Opacity=".76" Margin="3,2,0,0"
-                                                   Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
-                                    </StackPanel>
-                                    <ComboBox Grid.Column="1" Margin="7,0,0,0" MinHeight="29" VerticalAlignment="Top"
-                                              ItemsSource="{Binding Channels}" DisplayMemberPath="Value" IsEnabled="{Binding ChannelEnabled}"
-                                              AutomationProperties.Name="{DynamicResource channelLabel}"
-                                              SelectedItem="{Binding ChannelSelected, Mode=TwoWay}" />
-                                    <Button Grid.Column="2" Height="29" Width="27" Content="&#x2715;" Margin="6,0,0,0" Padding="0"
-                                            ToolTip="{DynamicResource remove}" AutomationProperties.Name="{DynamicResource remove}"
-                                            Command="{Binding RemoveCommand}" VerticalAlignment="Top"
-                                            Visibility="{Binding RemoveVisible, Converter={StaticResource BooleanToVisibility}}" />
-                                    <Grid Grid.Column="3" Margin="7,0,0,0" VerticalAlignment="Top"
-                                          IsEnabled="{Binding DataContext.CanConnectManually, RelativeSource={RelativeSource AncestorType=ListBox}}">
-                                        <ui:Button Height="29" HorizontalAlignment="Stretch" Appearance="Info"
-                                                   Content="{DynamicResource connecte}" IsEnabled="{Binding ConnectEnabled}"
-                                                   Command="{Binding ConnectCommand}">
-                                            <ui:Button.Style>
-                                                <Style TargetType="{x:Type ui:Button}" BasedOn="{StaticResource DefaultUiButtonStyle}">
-                                                    <Setter Property="Visibility" Value="{Binding UnConnected, Converter={StaticResource BooleanToVisibility}}" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding Connecting}" Value="True">
-                                                            <Setter Property="Visibility" Value="Collapsed" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </ui:Button.Style>
-                                        </ui:Button>
-                                        <ui:Button Height="29" HorizontalAlignment="Stretch" Appearance="Caution"
-                                                   Content="{DynamicResource cancelConnect}" Command="{Binding DisConnectCommand}"
-                                                   Visibility="{Binding Connecting, Converter={StaticResource BooleanToVisibility}}" />
-                                        <ui:Button Height="29" HorizontalAlignment="Stretch" Appearance="Caution"
-                                                   Content="{DynamicResource disconnecte}" Command="{Binding DisConnectCommand}"
-                                                   Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
-                                        <ui:ProgressRing IsIndeterminate="True" Width="13" Height="13" Margin="5,0,0,0"
-                                                         HorizontalAlignment="Left" IsHitTestVisible="False"
-                                                         Visibility="{Binding Connecting, Converter={StaticResource BooleanToVisibility}}" />
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="260" /><ColumnDefinition Width="12" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
+                            <Border Style="{StaticResource DashboardCard}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource MetricCaption}" Text="{DynamicResource signalSource}" />
+                                    <TextBlock FontSize="17" FontWeight="SemiBold" Text="{DynamicResource audioDeviceSelection}" Margin="0,2,0,9" />
+                                    <ComboBox ItemsSource="{Binding AudioDevices}" DisplayMemberPath="Value" MinHeight="34"
+                                              AutomationProperties.Name="{DynamicResource audioDeviceSelection}"
+                                              SelectedItem="{Binding AudioSelected, Mode=TwoWay}" IsEnabled="{Binding AudioEnabled}" />
+                                    <Grid Margin="0,8,0,0" IsEnabled="{Binding AudioEnabled}">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <ComboBox ItemsSource="{Binding SampleRates}" DisplayMemberPath="Value"
+                                                  AutomationProperties.Name="{DynamicResource sampleRateLabel}"
+                                                  SelectedItem="{Binding SampleRate, Mode=TwoWay}" />
+                                        <Button Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource Action}"
+                                                Content="{DynamicResource refresh}" Command="{Binding RefreshAudiosCommand}" />
                                     </Grid>
-                                </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource DashboardCard}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource MetricCaption}" Text="{DynamicResource routeSettings}" />
+                                    <TextBlock FontSize="17" FontWeight="SemiBold" Text="{DynamicResource connectionPathLabel}" Margin="0,2,0,8" />
+                                    <ComboBox ItemsSource="{Binding ConnectionPaths}" DisplayMemberPath="Value"
+                                              AutomationProperties.Name="{DynamicResource connectionPathLabel}"
+                                              SelectedItem="{Binding PathMode, Mode=TwoWay}" IsEnabled="{Binding AudioEnabled}" />
+                                    <TextBlock Style="{StaticResource HelpText}" Text="{Binding RouteHint}" Margin="0,7,0,11" />
+                                    <TextBlock Text="{DynamicResource protocolPicker}" FontWeight="SemiBold" Margin="0,0,0,5" />
+                                    <ComboBox ItemsSource="{Binding ProtocolModes}" DisplayMemberPath="Value"
+                                              AutomationProperties.Name="{DynamicResource protocolPicker}"
+                                              SelectedItem="{Binding ProtocolMode, Mode=TwoWay}" IsEnabled="{Binding AudioEnabled}" />
+                                    <TextBlock Style="{StaticResource HelpText}" Text="{Binding ProtocolHint}" Margin="0,7,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource DashboardCard}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Volume, StringFormat={}{0}%}" FontWeight="SemiBold" />
+                                        <TextBlock Style="{StaticResource MetricCaption}" Text="{DynamicResource volume}" />
+                                    </DockPanel>
+                                    <Slider Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,6,0,7"
+                                            IsEnabled="{Binding VolumeCustom}" Value="{Binding Volume}"
+                                            AutomationProperties.Name="{DynamicResource volume}" />
+                                    <CheckBox Content="{DynamicResource followSystem}" IsChecked="{Binding VolumeFollowSystem}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
 
-                    <DockPanel Grid.Row="3" Margin="0,8,0,0" LastChildFill="False">
-                        <CheckBox DockPanel.Dock="Left" Content="{DynamicResource legacyProtocol}" VerticalAlignment="Center"
-                                  IsChecked="{Binding PreferLegacyProtocol}" IsEnabled="{Binding AudioEnabled}"
-                                  ToolTip="{DynamicResource protocolDescription}" />
-                        <ui:Button DockPanel.Dock="Right" Appearance="Info" MinWidth="90"
-                                   Content="{Binding AutoConnectCaption}" Command="{Binding ConnectPreferredCommand}"
-                                   Visibility="{Binding AutoConnectVisible, Converter={StaticResource BooleanToVisibility}}" />
-                        <ui:Button DockPanel.Dock="Right" MinWidth="90" Margin="0,0,7,0"
-                                   Content="{DynamicResource add}" Command="{Binding AddIPSpeakerCommand}"
-                                   Visibility="{Binding AddIPSpeakerVisible, Converter={StaticResource BooleanToVisibility}}" />
-                    </DockPanel>
+                    <Border Grid.Column="2" Style="{StaticResource DashboardCard}">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Grid Margin="0,0,0,9">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource MetricCaption}" Text="{DynamicResource destinationsLabel}" />
+                                    <TextBlock FontSize="20" FontWeight="SemiBold" Text="{DynamicResource audioPlaybackDevice}" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Style="{StaticResource Action}" Content="{DynamicResource scanReceivers}" Command="{Binding RefreshSpeakersCommand}"
+                                        VerticalAlignment="Center" />
+                            </Grid>
+                            <Border Grid.Row="1" Background="{DynamicResource DashControl}" CornerRadius="8" Margin="0,0,0,11" Padding="9,7">
+                                <DockPanel>
+                                    <ui:ProgressRing DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,6,0" IsIndeterminate="True"
+                                                     Visibility="{Binding AdbLoading, Converter={StaticResource BooleanToVisibility}}" />
+                                    <TextBlock Text="{Binding DiscoveryStatus}" Style="{StaticResource HelpText}" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+                            <Grid Grid.Row="2">
+                                <ListBox x:Name="ReceiverList" ItemsSource="{Binding Speakers}" Background="Transparent" BorderThickness="0"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="0" />
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource ReceiverCard}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="99" /><ColumnDefinition Width="90" /></Grid.ColumnDefinitions>
+                                                    <StackPanel Margin="0,0,9,0">
+                                                        <DockPanel LastChildFill="True">
+                                                            <Border DockPanel.Dock="Left" Background="{DynamicResource DashChip}" CornerRadius="4" Margin="0,0,5,0" Padding="5,2">
+                                                                <TextBlock FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource DashText}" Text="{Binding ReceiverPathLabel}" />
+                                                            </Border>
+                                                            <TextBlock VerticalAlignment="Center" Text="{Binding ReceiverTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReceiverTitle}" />
+                                                        </DockPanel>
+                                                        <TextBox Text="{Binding Display, UpdateSourceTrigger=LostFocus}" MinHeight="28" Margin="0,5,0,0"
+                                                                 AutomationProperties.Name="{DynamicResource receiverAddressLabel}" IsReadOnly="{Binding IdReadOnly}"
+                                                                 Visibility="{Binding RemoveVisible, Converter={StaticResource BooleanToVisibility}}" />
+                                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                                            <TextBlock Text="{Binding DeviceSdk, StringFormat='Android API {0}'}">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource HelpText}">
+                                                                        <Style.Triggers><DataTrigger Binding="{Binding DeviceSdk}" Value="0"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock Style="{StaticResource HelpText}" Text="{Binding ActiveProtocol}" Margin="6,0,0,0"
+                                                                       Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                        <ComboBox ItemsSource="{Binding Channels}" DisplayMemberPath="Value" IsEnabled="{Binding ChannelEnabled}"
+                                                                  AutomationProperties.Name="{DynamicResource channelLabel}"
+                                                                  SelectedItem="{Binding ChannelSelected, Mode=TwoWay}" />
+                                                        <Button Style="{StaticResource Action}" Margin="0,4,0,0" Padding="4,1" MinHeight="22"
+                                                                Content="{DynamicResource remove}" Command="{Binding RemoveCommand}"
+                                                                Visibility="{Binding RemoveVisible, Converter={StaticResource BooleanToVisibility}}" />
+                                                    </StackPanel>
+                                                    <Grid Grid.Column="2" VerticalAlignment="Center"
+                                                          IsEnabled="{Binding DataContext.CanConnectManually, RelativeSource={RelativeSource AncestorType=ListBox}}">
+                                                        <Button Content="{DynamicResource connecte}" IsEnabled="{Binding ConnectEnabled}" Command="{Binding ConnectCommand}">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource PrimaryAction}">
+                                                                    <Setter Property="Visibility" Value="{Binding UnConnected, Converter={StaticResource BooleanToVisibility}}" />
+                                                                    <Style.Triggers><DataTrigger Binding="{Binding Connecting}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
+                                                        </Button>
+                                                        <Button Style="{StaticResource Action}" Content="{DynamicResource cancelConnect}" Command="{Binding DisConnectCommand}"
+                                                                Visibility="{Binding Connecting, Converter={StaticResource BooleanToVisibility}}" />
+                                                        <Button Style="{StaticResource Action}" Content="{DynamicResource disconnecte}" Command="{Binding DisConnectCommand}"
+                                                                Visibility="{Binding Connected, Converter={StaticResource BooleanToVisibility}}" />
+                                                    </Grid>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Margin="18">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers><DataTrigger Binding="{Binding HasItems, ElementName=ReceiverList}" Value="False"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <Border Width="40" Height="40" CornerRadius="10" Background="{DynamicResource DashChip}" HorizontalAlignment="Center" Margin="0,0,0,8">
+                                        <TextBlock Text="+" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock Text="{DynamicResource receiverEmpty}" TextAlignment="Center" FontWeight="SemiBold" FontSize="17" />
+                                    <TextBlock Text="{DynamicResource receiverEmptyHint}" TextAlignment="Center" Style="{StaticResource HelpText}" Margin="0,5,0,0" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid Grid.Row="3" Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <Button HorizontalAlignment="Left" Style="{StaticResource Action}" Content="{DynamicResource add}"
+                                        Command="{Binding AddIPSpeakerCommand}" Visibility="{Binding AddIPSpeakerVisible, Converter={StaticResource BooleanToVisibility}}" />
+                                <Button Grid.Column="1" MinWidth="125" Style="{StaticResource PrimaryAction}" Content="{Binding AutoConnectCaption}"
+                                        Command="{Binding ConnectPreferredCommand}" Visibility="{Binding AutoConnectVisible, Converter={StaticResource BooleanToVisibility}}" />
+                            </Grid>
+                        </Grid>
+                    </Border>
                 </Grid>
-            </Border>
-
-            <Grid Grid.Row="3" Margin="2,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{DynamicResource volume}" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding Volume}" Width="30" TextAlignment="Center" VerticalAlignment="Center" />
-                    <Slider Width="105" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,12,0"
-                            IsEnabled="{Binding VolumeCustom}" Value="{Binding Volume}" VerticalAlignment="Center"
-                            AutomationProperties.Name="{DynamicResource volume}" />
-                    <CheckBox Content="{DynamicResource followSystem}" IsChecked="{Binding VolumeFollowSystem}" VerticalAlignment="Center" />
-                    <CheckBox Content="{DynamicResource startup}" IsChecked="{Binding IsStartup}" Margin="12,0,0,0" VerticalAlignment="Center" />
-                    <CheckBox Content="{DynamicResource windowAcrylic}" IsChecked="{Binding Acrylic}" Margin="12,0,0,0" VerticalAlignment="Center"
-                              ToolTip="{DynamicResource effectiveAfterRestart}"
-                              Visibility="{Binding AcrylicVisible, Converter={StaticResource BooleanToVisibility}}" />
-                </WrapPanel>
-                <ui:Button Grid.Column="1" Appearance="Danger" MinWidth="70" Margin="10,0,0,0"
-                           Content="{DynamicResource exit}" Click="Exit" />
+                <DockPanel Grid.Row="2" Margin="2,10,2,0">
+                    <Button DockPanel.Dock="Right" MinWidth="68" Style="{StaticResource Action}" Margin="10,0,0,0"
+                            Content="{DynamicResource exit}" Click="Exit" />
+                    <WrapPanel VerticalAlignment="Center">
+                        <CheckBox Content="{DynamicResource startup}" IsChecked="{Binding IsStartup}" Margin="0,0,14,0" />
+                        <CheckBox Content="{DynamicResource windowAcrylic}" IsChecked="{Binding Acrylic}"
+                                  ToolTip="{DynamicResource effectiveAfterRestart}"
+                                  Visibility="{Binding AcrylicVisible, Converter={StaticResource BooleanToVisibility}}" />
+                    </WrapPanel>
+                </DockPanel>
             </Grid>
         </Grid>
     </Grid>

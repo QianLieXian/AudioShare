@@ -17,6 +17,20 @@ namespace AudioShare
             public float Weight { get; }
         }
 
+        private struct MixTerm
+        {
+            public MixTerm(int sourceIndex, float weight) { SourceIndex = sourceIndex; Weight = weight; }
+            public int SourceIndex { get; }
+            public float Weight { get; }
+        }
+
+        private sealed class MixPlan
+        {
+            public MixPlan(MixTerm[] terms, double totalWeight) { Terms = terms; TotalWeight = totalWeight; }
+            public MixTerm[] Terms { get; }
+            public double TotalWeight { get; }
+        }
+
         private static readonly Dictionary<ChannelRole, MixContribution[]> MixMatrix =
             new Dictionary<ChannelRole, MixContribution[]>
             {
@@ -133,7 +147,11 @@ namespace AudioShare
                 return output;
             }
             short[] sampleValues = new short[sourceChannels];
+            var plans = new MixPlan[targetChannels];
+            for (int i = 0; i < targetChannels; i++)
+                plans[i] = BuildPlan(preset.Roles[i], sourceRoles);
 
+            int writeOffset = 0;
             for (int frameIndex = 0; frameIndex < totalFrames; frameIndex++)
             {
                 int readOffset = frameIndex * frameStride;
@@ -146,21 +164,19 @@ namespace AudioShare
 
                 for (int targetIndex = 0; targetIndex < targetChannels; targetIndex++)
                 {
-                    short mixed = MixSample(preset.Roles[targetIndex], sampleValues, sourceRoles);
-                    int writeOffset = frameIndex * targetChannels * bytesPerSample + targetIndex * bytesPerSample;
-                    output[writeOffset] = (byte)(mixed & 0xFF);
-                    output[writeOffset + 1] = (byte)((mixed >> 8) & 0xFF);
+                    short mixed = MixSample(plans[targetIndex], sampleValues);
+                    output[writeOffset++] = (byte)(mixed & 0xFF);
+                    output[writeOffset++] = (byte)((mixed >> 8) & 0xFF);
                 }
             }
             return output;
         }
 
-        private static short MixSample(ChannelRole target, short[] sourceSamples, ChannelRole[] sourceRoles)
+        private static MixPlan BuildPlan(ChannelRole target, ChannelRole[] sourceRoles)
         {
-            MixContribution[] contributions;
-            double weightedSum = 0;
+            var terms = new List<MixTerm>(sourceRoles.Length);
             double totalWeight = 0;
-            if (MixMatrix.TryGetValue(target, out contributions))
+            if (MixMatrix.TryGetValue(target, out MixContribution[] contributions))
             {
                 foreach (var contribution in contributions)
                 {
@@ -168,23 +184,26 @@ namespace AudioShare
                     {
                         if (sourceRoles[channelIndex] == contribution.Role)
                         {
-                            weightedSum += sourceSamples[channelIndex] * contribution.Weight;
+                            terms.Add(new MixTerm(channelIndex, contribution.Weight));
                             totalWeight += contribution.Weight;
                         }
                     }
                 }
             }
-            if (totalWeight <= 0)
+            if (terms.Count == 0)
             {
-                for (int channelIndex = 0; channelIndex < sourceSamples.Length; channelIndex++)
-                {
-                    weightedSum += sourceSamples[channelIndex];
-                }
-                totalWeight = sourceSamples.Length;
+                for (int i = 0; i < sourceRoles.Length; i++) terms.Add(new MixTerm(i, 1f));
+                totalWeight = sourceRoles.Length;
             }
+            return new MixPlan(terms.ToArray(), totalWeight);
+        }
 
-            if (totalWeight <= 0) return 0;
-            int sample = (int)(weightedSum / totalWeight);
+        private static short MixSample(MixPlan plan, short[] sourceSamples)
+        {
+            double weightedSum = 0;
+            foreach (var term in plan.Terms)
+                weightedSum += sourceSamples[term.SourceIndex] * term.Weight;
+            int sample = (int)(weightedSum / plan.TotalWeight);
             if (sample > short.MaxValue) sample = short.MaxValue;
             if (sample < short.MinValue) sample = short.MinValue;
             return (short)sample;

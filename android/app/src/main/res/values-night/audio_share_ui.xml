@@ -1,5 +1,13 @@
 <resources>
-    <color name="receiver_idle">#D4DFEE</color>
-    <color name="receiver_active">#8DDFB1</color>
-    <color name="receiver_panel_stroke">#424A55</color>
+    <color name="audio_canvas">#0C151B</color>
+    <color name="audio_panel">#142229</color>
+    <color name="audio_field">#0E1C23</color>
+    <color name="audio_ink">#E5F2F1</color>
+    <color name="audio_muted">#ADC1C5</color>
+    <color name="audio_outline">#31464D</color>
+    <color name="audio_action">#98E7D5</color>
+    <color name="audio_action_deep">#68BDAA</color>
+    <color name="audio_on_action">#102923</color>
+    <color name="audio_hero_start">#152A34</color>
+    <color name="audio_hero_end">#1A4444</color>
 </resources>

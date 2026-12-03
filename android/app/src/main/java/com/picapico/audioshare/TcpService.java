@@ -33,6 +33,7 @@ import com.picapico.audioshare.audio.AudioOutputEngine;
 import com.picapico.audioshare.audio.AudioOutputFactory;
 import com.picapico.audioshare.audio.PcmStream;
 import com.picapico.audioshare.audio.PcmPacketQueue;
+import com.picapico.audioshare.audio.WirePcmDecoder;
 import com.picapico.audioshare.musiche.player.AudioPlayer;
 import com.picapico.audioshare.musiche.HttpServer;
 import com.picapico.audioshare.musiche.notification.NotificationService;
@@ -234,8 +235,9 @@ public class TcpService extends NotificationService {
         }
         byte command = readHead(stream);
         Log.i(TAG, "client connected: " + command);
-        final boolean realtime = command == PcmStream.V2_COMMAND;
-        if((command == 1 || realtime) && !getPlaying()){
+        final PcmStream.Mode wireMode = PcmStream.Mode.forCommand(command);
+        final boolean realtime = wireMode != null && wireMode != PcmStream.Mode.LEGACY;
+        if(wireMode != null && !getPlaying()){
             int sampleRate = PcmStream.readInt(stream);
             int channel = PcmStream.normalizeChannelMask(PcmStream.readInt(stream));
             PcmStream.validateFormat(sampleRate, channel);
@@ -278,7 +280,7 @@ public class TcpService extends NotificationService {
                     socket,
                     stream,
                     outputStream,
-                    realtime,
+                    wireMode,
                     adb
             ), "AudioShare-PCM-output").start();
         }else {
@@ -507,7 +509,8 @@ public class TcpService extends NotificationService {
     private void playAudio(int sampleRateInHz, int wireChannelConfig, int channelConfig,
                            int audioEncoding, int bufferSizeInBytes,
                            Closeable closer, InputStream inputStream, OutputStream outputStream,
-                           boolean realtime, boolean adb){
+                           PcmStream.Mode wireMode, boolean adb){
+        final boolean realtime = wireMode != PcmStream.Mode.LEGACY;
         java.util.concurrent.atomic.AtomicLong receivedBytes = new java.util.concurrent.atomic.AtomicLong();
         long writtenBytes = 0;
         long nextStats = 0;
@@ -525,7 +528,7 @@ public class TcpService extends NotificationService {
             Log.i(TAG, "PCM start: manufacturer=" + Build.MANUFACTURER + " model=" + Build.MODEL
                     + " sdk=" + Build.VERSION.SDK_INT + " api=" + mAudioApi
                     + " rate=" + sampleRateInHz + " mask=" + channelConfig
-                    + " channels=" + channelCount + " wireChannels=" + wireChannelCount
+                    + " channels=" + channelCount + " wireChannels=" + wireChannelCount + " wire=" + wireMode
                     + " buffer=" + bufferSizeInBytes);
             boolean prepared = false;
             try {
@@ -586,10 +589,10 @@ public class TcpService extends NotificationService {
             Log.i(TAG, "play audio ready to read: engine=" + mAudioEngine.getClass().getSimpleName()
                     + " session=" + sessionId + " mediaVolume="
                     + mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC));
-            outputStream.write(realtime ? PcmStream.V2_READY : 0);
+            outputStream.write(wireMode.ready);
             outputStream.flush();
             mSocketOutputStream = outputStream;
-            activeTransportMode = (realtime ? 2 : 0) + (adb ? 1 : 0);
+            activeTransportMode = wireMode.ordinal() * 2 + (adb ? 1 : 0);
             notifyMessage();
             DataInputStream stream = new DataInputStream(inputStream);
             if (realtime) {
@@ -598,7 +601,7 @@ public class TcpService extends NotificationService {
                 int bufferedBytes = ((sampleRateInHz * 55 + 999) / 1000) * frameSize;
                 queue = new PcmPacketQueue(5, maximum, 65, bufferedBytes);
                 final PcmPacketQueue target = queue;
-                reader = new Thread(() -> readRealtime(stream, frameSize, maximum, target, receivedBytes),
+                reader = new Thread(() -> readRealtime(stream, wireMode, frameSize, maximum, target, receivedBytes),
                         "AudioShare-PCM-reader");
                 reader.start();
             }
@@ -659,15 +662,14 @@ public class TcpService extends NotificationService {
         }
     }
 
-    private static void readRealtime(DataInputStream stream, int frameSize, int maximum,
+    private static void readRealtime(DataInputStream stream, PcmStream.Mode wireMode, int frameSize, int maximum,
                                      PcmPacketQueue queue, java.util.concurrent.atomic.AtomicLong receivedBytes) {
         byte[] packet = new byte[maximum];
         IOException failure = null;
-        try {
+        try (WirePcmDecoder decoder = new WirePcmDecoder(wireMode, frameSize, maximum)) {
             while (!Thread.currentThread().isInterrupted()) {
-                int length = PcmStream.readFrameLength(stream, frameSize, maximum);
+                int length = decoder.read(stream, packet);
                 if (length == 0) continue;
-                stream.readFully(packet, 0, length);
                 receivedBytes.addAndGet(length);
                 queue.offer(packet, length, System.nanoTime());
             }

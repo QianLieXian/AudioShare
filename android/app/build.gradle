@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application'
 }
 
+// Signing material never belongs in source control or a public release asset.
+def releaseKeyStore = providers.environmentVariable("AUDIOSHARE_KEYSTORE").orNull
+def releaseKeyStorePassword = providers.environmentVariable("AUDIOSHARE_KEYSTORE_PASSWORD").orNull
+def releaseKeyAlias = providers.environmentVariable("AUDIOSHARE_KEY_ALIAS").orNull
+def releaseKeyPassword = providers.environmentVariable("AUDIOSHARE_KEY_PASSWORD").orNull
+def hasReleaseSigning = releaseKeyStore && releaseKeyStorePassword && releaseKeyAlias && releaseKeyPassword
+
 android {
     namespace 'com.picapico.audioshare'
     compileSdk 36
@@ -9,10 +16,10 @@ android {
     ndkVersion "28.2.13676358"
 
     defaultConfig {
-        applicationId "com.picapico.audioshare"
+        applicationId "com.picapico.audioshare.stable"
         minSdk 21
         targetSdk 35
-        versionCode 180
+        versionCode 181
         versionName "1.8.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -29,24 +36,25 @@ android {
     }
 
     signingConfigs {
-        release {
-            storeFile file("../sign.jks")
-            storePassword "audioshare"
-            keyAlias "audioshare"
-            keyPassword "audioshare"
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseKeyStore)
+                storePassword releaseKeyStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
         }
     }
 
     buildTypes {
         debug {
-            // Preview APK stays separate from existing installs signed with a different certificate.
-            if (providers.gradleProperty("audioSharePreview").orNull == "true") {
-                applicationIdSuffix ".preview"
-                versionNameSuffix "-preview"
-            }
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
         }
         release {
-            signingConfig signingConfigs.release
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -65,6 +73,16 @@ android {
         cmake {
             path file("src/main/cpp/CMakeLists.txt")
             version "3.22.1"
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name == "assembleRelease" || name == "bundleRelease") {
+        doFirst {
+            if (!hasReleaseSigning) {
+                throw new GradleException("Set AUDIOSHARE_KEYSTORE, AUDIOSHARE_KEYSTORE_PASSWORD, AUDIOSHARE_KEY_ALIAS and AUDIOSHARE_KEY_PASSWORD to produce a signed release.")
+            }
         }
     }
 }

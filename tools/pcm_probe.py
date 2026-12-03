@@ -5,10 +5,37 @@ import math
 import socket
 import struct
 import time
+import zlib
 
 
 MAGIC = b"picapico-audio-share"
-PROTOCOLS = {"legacy": (1, 0x00), "v2": (5, 0xA2)}
+PROTOCOLS = {
+    "legacy": (1, 0x00), "v2": (5, 0xA2),
+    "lossless": (6, 0xA3), "bandwidth": (7, 0xA4),
+}
+
+
+def mulaw(value):
+    # G.711 µ-law, 16-bit linear input, with bias and standard sign complement.
+    sign = 0x80 if value < 0 else 0
+    magnitude = min(abs(value), 32635) + 132
+    exponent = max(0, min(7, magnitude.bit_length() - 8))
+    mantissa = (magnitude >> (exponent + 3)) & 0x0F
+    return ~(sign | (exponent << 4) | mantissa) & 0xFF
+
+
+def encode_packet(samples, channels, protocol):
+    if protocol == "bandwidth":
+        payload = bytes(mulaw(sample) for sample in samples for _ in range(channels))
+        return struct.pack("<i", len(payload)) + payload
+    payload = b"".join(struct.pack("<h", value) * channels for value in samples)
+    if protocol == "lossless":
+        encoder = zlib.compressobj(level=1, wbits=-15)
+        compressed = struct.pack("<i", len(payload)) + encoder.compress(payload) + encoder.flush()
+        if len(compressed) < len(payload):
+            return struct.pack("<i", len(compressed)) + compressed
+        return struct.pack("<i", -len(payload)) + payload
+    return struct.pack("<i", len(payload)) + payload
 
 
 def play(host, port, rate=48000, mask=12, seconds=3, protocol="legacy"):
@@ -29,8 +56,7 @@ def play(host, port, rate=48000, mask=12, seconds=3, protocol="legacy"):
         for packet in range(math.ceil(seconds * 100)):
             samples = (int(3276 * math.sin(2 * math.pi * 440 * (packet * frames + i) / rate))
                        for i in range(frames))
-            payload = b"".join(struct.pack("<h", value) * channels for value in samples)
-            connection.sendall(struct.pack("<i", len(payload)) + payload)
+            connection.sendall(encode_packet(samples, channels, protocol))
             delay = start + (packet + 1) / 100 - time.monotonic()
             if delay > 0:
                 time.sleep(delay)

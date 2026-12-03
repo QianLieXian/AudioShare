@@ -20,6 +20,7 @@ using DeviceState = NAudio.CoreAudioApi.DeviceState;
 using NamePair = System.Collections.Generic.KeyValuePair<string, string>;
 using SampleRatePair = System.Collections.Generic.KeyValuePair<int, string>;
 using PathPair = System.Collections.Generic.KeyValuePair<AudioShare.ConnectionPath, string>;
+using ProtocolPair = System.Collections.Generic.KeyValuePair<AudioShare.PcmModePreference, string>;
 
 namespace AudioShare
 {
@@ -149,6 +150,11 @@ namespace AudioShare
             OnPropertyChanged(nameof(PathMode));
             OnPropertyChanged(nameof(DiscoveryStatus));
             OnPropertyChanged(nameof(AutoConnectCaption));
+            OnPropertyChanged(nameof(SessionLabel));
+            OnPropertyChanged(nameof(RouteHint));
+            OnPropertyChanged(nameof(ProtocolModes));
+            OnPropertyChanged(nameof(ProtocolMode));
+            OnPropertyChanged(nameof(ProtocolHint));
         }
         public bool IsStartup
         {
@@ -163,6 +169,8 @@ namespace AudioShare
         public bool Connected => _connectedCount > 0;
         public bool AudioEnabled => _connectedCount <= 0 && _connectingCount <= 0 && !_autoConnecting;
         public bool UnConnected => _connectedCount <= 0;
+        public string SessionLabel => Connected ? string.Format(Text("stateActive"), _connectedCount) :
+            _connectingCount > 0 || _autoConnecting ? Text("stateConnecting") : Text("stateIdle");
         public int ConnectedCount
         {
             get => _connectedCount;
@@ -171,6 +179,7 @@ namespace AudioShare
                 _connectedCount = value;
                 OnPropertyChanged(nameof(ConnectedCount));
                 OnPropertyChanged(nameof(Connected));
+                OnPropertyChanged(nameof(SessionLabel));
                 OnPropertyChanged(nameof(UnConnected));
                 OnPropertyChanged(nameof(AudioEnabled));
             }
@@ -183,6 +192,7 @@ namespace AudioShare
             {
                 _connectingCount = value;
                 OnPropertyChanged(nameof(AudioEnabled));
+                OnPropertyChanged(nameof(SessionLabel));
             }
         }
         public NamePair AudioSelected
@@ -267,8 +277,10 @@ namespace AudioShare
                 ResetSpeakerSetting();
                 _settings.ConnectionPath = value.Key;
                 OnPropertyChanged(nameof(PathMode));
+                OnPropertyChanged(nameof(RouteHint));
                 OnPropertyChanged(nameof(AddIPSpeakerVisible));
                 OnPropertyChanged(nameof(AutoConnectVisible));
+                SaveSettings();
                 UpdateSpeakerList();
                 _ = RefreshSpeakers();
             }
@@ -280,17 +292,42 @@ namespace AudioShare
         public bool AddIPSpeakerVisible => IncludesLan;
         public bool AutoConnectVisible => SelectedPath == ConnectionPath.Auto;
 
-        public bool PreferLegacyProtocol
+        public string RouteHint => Text(SelectedPath == ConnectionPath.UsbAdb ? "routeUsbHint" :
+            SelectedPath == ConnectionPath.WirelessAdb ? "routeWifiHint" :
+            SelectedPath == ConnectionPath.Lan ? "routeLanHint" : "routeAutoHint");
+
+        public IReadOnlyList<ProtocolPair> ProtocolModes => new[]
         {
-            get => _settings.PreferLegacyProtocol;
+            new ProtocolPair(PcmModePreference.Auto, Text("modeAuto")),
+            new ProtocolPair(PcmModePreference.Realtime, Text("modeRealtime")),
+            new ProtocolPair(PcmModePreference.Lossless, Text("modeLossless")),
+            new ProtocolPair(PcmModePreference.LowBandwidth, Text("modeBandwidth")),
+            new ProtocolPair(PcmModePreference.Legacy, Text("modeLegacy"))
+        };
+
+        private PcmModePreference SelectedProtocol => _settings.ProtocolMode.HasValue &&
+            Enum.IsDefined(typeof(PcmModePreference), _settings.ProtocolMode.Value) ? _settings.ProtocolMode.Value :
+            _settings.PreferLegacyProtocol ? PcmModePreference.Legacy : PcmModePreference.Auto;
+
+        public ProtocolPair ProtocolMode
+        {
+            get => ProtocolModes.FirstOrDefault(pair => pair.Key == SelectedProtocol);
             set
             {
-                if (_settings.PreferLegacyProtocol == value) return;
-                _settings.PreferLegacyProtocol = value;
-                foreach (var speaker in Speakers) speaker.PreferLegacyProtocol = value;
-                OnPropertyChanged(nameof(PreferLegacyProtocol));
+                if (string.IsNullOrEmpty(value.Value) || value.Key == SelectedProtocol) return;
+                _settings.ProtocolMode = value.Key;
+                _settings.PreferLegacyProtocol = value.Key == PcmModePreference.Legacy;
+                foreach (var speaker in Speakers) speaker.ModePreference = value.Key;
+                OnPropertyChanged(nameof(ProtocolMode));
+                OnPropertyChanged(nameof(ProtocolHint));
+                SaveSettings();
             }
         }
+
+        public string ProtocolHint => Text(SelectedProtocol == PcmModePreference.Legacy ? "modeLegacyHint" :
+            SelectedProtocol == PcmModePreference.Realtime ? "modeRealtimeHint" :
+            SelectedProtocol == PcmModePreference.Lossless ? "modeLosslessHint" :
+            SelectedProtocol == PcmModePreference.LowBandwidth ? "modeBandwidthHint" : "modeAutoHint");
 
         private string _discoveryStatusKey = "discoveryReady";
         private object[] _discoveryStatusArgs = new object[0];
@@ -367,6 +404,8 @@ namespace AudioShare
         private bool _cancelAuto;
         private Speaker _autoSpeaker;
         private List<AdbDeviceInfo> _adbDevices = new List<AdbDeviceInfo>();
+        private readonly Dictionary<string, KeyValuePair<int, DateTime>> _receiverSdks =
+            new Dictionary<string, KeyValuePair<int, DateTime>>(StringComparer.Ordinal);
         public bool CanConnectManually => !_autoConnecting;
         public bool HasConfiguredReceivers => Speakers.Any(x => x.ChannelSelected.Key != AudioChannel.None && x.Id != NewLanAddress);
         public string AutoConnectCaption => Text(_autoConnecting ? "cancelConnect" : "autoConnect");
@@ -407,14 +446,36 @@ namespace AudioShare
                 var devices = await AdbDeviceDiscovery.ScanAsync(adbPath, Utils.AdbServerPort);
                 if (_shutdown) return;
                 _adbDevices = devices;
+                var onlineSerials = new HashSet<string>(devices.Where(x => x.State == "device").Select(x => x.Serial), StringComparer.Ordinal);
+                foreach (var expired in _receiverSdks.Keys.Where(serial => !onlineSerials.Contains(serial)).ToList())
+                    _receiverSdks.Remove(expired);
+                var candidates = AdbDeviceDiscovery.OrderedOnline(devices, SelectedPath)
+                    .Where(x => !_receiverSdks.TryGetValue(x.Serial, out var cache) || cache.Value < DateTime.UtcNow)
+                    .Take(8).ToArray();
+                if (candidates.Length > 0 && SelectedPath != ConnectionPath.Lan)
+                {
+                    SetDiscoveryStatus("discoveryProbing");
+                    UpdateSpeakerList();
+                    // Capability queries are short, parallel and rate-limited; no shell probe for unauthorised devices.
+                    for (int i = 0; i < candidates.Length; i += 4)
+                    {
+                        var batch = candidates.Skip(i).Take(4).ToArray();
+                        var levels = await Task.WhenAll(batch.Select(x => AdbDeviceDiscovery.ReadSdkAsync(adbPath, Utils.AdbServerPort, x.Serial)));
+                        if (_shutdown) return;
+                        for (int j = 0; j < levels.Length; ++j)
+                            _receiverSdks[batch[j].Serial] = new KeyValuePair<int, DateTime>(levels[j],
+                                DateTime.UtcNow.AddSeconds(levels[j] > 0 ? 300 : 30));
+                    }
+                }
                 if (SelectedPath == ConnectionPath.Lan)
                     SetDiscoveryStatus("discoveryLan");
                 else
                 {
                     var current = devices.Where(x => AdbDeviceDiscovery.MatchesPath(x, SelectedPath)).ToList();
-                    int online = current.Count(x => x.State == "device");
+                    int unsupported = current.Count(x => x.State == "device" && !AdbDeviceDiscovery.CanRunReceiver(SdkFor(x.Serial)));
+                    int online = current.Count(x => x.State == "device") - unsupported;
                     int unauthorized = current.Count(x => x.State == "unauthorized" || x.State == "no");
-                    SetDiscoveryStatus(unauthorized > 0 ? "discoveryUnauthorized" : "discoverySummary", online, unauthorized);
+                    SetDiscoveryStatus("discoveryCompatibility", online, unauthorized, unsupported);
                 }
                 UpdateSpeakerList();
             }
@@ -438,11 +499,16 @@ namespace AudioShare
         {
             var speaker = label == null ? new Speaker(_dispatcher, id, channel)
                 : new Speaker(_dispatcher, id, label, channel);
-            speaker.PreferLegacyProtocol = PreferLegacyProtocol;
+            speaker.ModePreference = SelectedProtocol;
+            speaker.ReceiverPathLabel = label == null ? Text("pathLan") : string.Empty;
             speaker.Remove += OnRemoveSpeaker;
             speaker.ConnectStatusChanged += OnConnectStatusChanged;
             return speaker;
         }
+
+        private int SdkFor(string serial) => _receiverSdks.TryGetValue(serial, out var value) ? value.Key : 0;
+        private string ReceiverPathText(AdbDeviceInfo item) => Text(item.Serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
+            ? "pathEmulator" : item.Wireless ? "pathWireless" : "pathUsb");
 
         private void UpdateSpeakerList()
         {
@@ -452,14 +518,16 @@ namespace AudioShare
             var adb = AdbDeviceDiscovery.OrderedOnline(_adbDevices, SelectedPath);
             foreach (var item in adb)
             {
+                var sdk = SdkFor(item.Serial);
+                if (!AdbDeviceDiscovery.CanRunReceiver(sdk)) continue;
                 var speaker = existing.FirstOrDefault(x => x.IsAdbTransport && x.Id == item.Serial);
                 if (speaker == null)
                 {
                     var saved = _settings.AdbDevices.FirstOrDefault(x => x.Id == item.Serial);
-                    speaker = NewSpeaker(item.Serial, Text(item.Serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
-                        ? "pathEmulator" : item.Wireless ? "pathWireless" : "pathUsb") + " · " + item.Label,
-                        saved?.Channel ?? AudioChannel.None);
+                    speaker = NewSpeaker(item.Serial, item.Label, saved?.Channel ?? AudioChannel.None);
                 }
+                speaker.ReceiverPathLabel = ReceiverPathText(item);
+                speaker.SetDetectedSdk(sdk);
                 desired.Add(speaker);
             }
 
@@ -498,6 +566,7 @@ namespace AudioShare
             _autoConnecting = true;
             _cancelAuto = false;
             OnPropertyChanged(nameof(AutoConnectCaption));
+            OnPropertyChanged(nameof(SessionLabel));
             OnPropertyChanged(nameof(AudioEnabled));
             OnPropertyChanged(nameof(CanConnectManually));
             CommandManager.InvalidateRequerySuggested();
@@ -505,6 +574,7 @@ namespace AudioShare
             {
                 // The device list is ranked USB, paired wireless ADB, then direct LAN.
                 var candidates = Speakers.Where(x => x.Id != NewLanAddress &&
+                    (!x.IsAdbTransport || AdbDeviceDiscovery.CanRunReceiver(SdkFor(x.Id))) &&
                     (allowUnconfigured || x.ChannelSelected.Key != AudioChannel.None)).ToList();
                 // Cap each route, not the entire list, so a succession of bad USB entries can't mask LAN fallback.
                 var preferred = candidates.GroupBy(speaker => !speaker.IsAdbTransport ? 2 :
@@ -537,6 +607,7 @@ namespace AudioShare
                 _autoSpeaker = null;
                 _autoConnecting = false;
                 OnPropertyChanged(nameof(AutoConnectCaption));
+                OnPropertyChanged(nameof(SessionLabel));
                 OnPropertyChanged(nameof(AudioEnabled));
                 OnPropertyChanged(nameof(CanConnectManually));
                 CommandManager.InvalidateRequerySuggested();
